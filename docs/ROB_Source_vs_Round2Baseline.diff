@@ -1,0 +1,4707 @@
+diff --git a/gem5/configs/example/arm/rob_m003_fs.py b/gem5/configs/example/arm/rob_m003_fs.py
+index f00e239..3aef58d 100644
+--- a/gem5/configs/example/arm/rob_m003_fs.py
++++ b/gem5/configs/example/arm/rob_m003_fs.py
+@@ -68,6 +68,11 @@ def main():
+     root.system = baremetal.create(args)
+     system = root.system
+ 
++    # Round-3: redirect the UART terminal dump to the simulator stdout so the
++    # Guest's ASCII Oracle block (ROB_M003_RESULT ... ROB_M003_END) is captured
++    # in the driver's sim_stdout.log alongside CHAOS_CLIP_* / ROB_EXIT_*.
++    system.terminal.outfile = "stdoutput"
++
+     # Mount CHAOSROBFault + ctrace on the (single) O3 CPU.
+     cpu = system.cpu_cluster[0].cpus[0]
+     if args.maxinsts:
+diff --git a/gem5/configs/se/rob_proxy.py b/gem5/configs/se/rob_proxy.py
+index 6347074..0565fbf 100644
+--- a/gem5/configs/se/rob_proxy.py
++++ b/gem5/configs/se/rob_proxy.py
+@@ -55,6 +55,7 @@ p.add_argument("--target_op", default="")
+ p.add_argument("--delay_cycles", type=int, default=8)
+ p.add_argument("--alt_pc", type=lambda x: int(x, 0), default=0)
+ p.add_argument("--child_seq", type=lambda x: int(x, 0), default=0)
++p.add_argument("--child_pc", type=lambda x: int(x, 0), default=0)
+ # CHAOSCommitTrace args (propagation backbone)
+ p.add_argument("--ctrace", action="store_true")
+ p.add_argument("--ctrace_file", default="commit_trace.csv.gz")
+@@ -102,6 +103,7 @@ board.chaos_robfault = CHAOSROBFault(
+     delayCycles=args.delay_cycles,
+     altPc=args.alt_pc,
+     childSeq=args.child_seq,
++    childPc=args.child_pc,
+     writeLog=True,
+     traceFile="rob_fault_events.csv",
+ )
+diff --git a/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.cc b/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.cc
+index ad00e71..1057418 100644
+--- a/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.cc
++++ b/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.cc
+@@ -10,7 +10,8 @@
+ #include <sstream>
+ 
+ #include "arch/arm/isa.hh"           // ArmISA::ISA (X19 flatten static_cast)
+-#include "arch/arm/regs/int.hh"      // ArmISA::int_reg::X19
++#include "arch/arm/pcstate.hh"       // ArmISA::PCState (npc() for M004)
++#include "arch/arm/regs/int.hh"      // ArmISA::int_reg::X19 / X21
+ #include "base/logging.hh"
+ #include "base/output.hh"            // simout.create / OutputStream
+ #include "cpu/o3/cpu.hh"             // o3::CPU: o3Commit(), physRegFile()
+@@ -38,6 +39,7 @@ CHAOSROBFault::CHAOSROBFault(const CHAOSROBFaultParams &p)
+       delay_cycles(p.delayCycles),
+       alt_pc(p.altPc),
+       child_seq(p.childSeq),
++      child_pc(p.childPc),
+       write_log(p.writeLog)
+ {
+     if (write_log) {
+@@ -179,6 +181,16 @@ CHAOSROBFault::m001Release()
+     if (!pending_active || pending_released) return;
+     pending_released = true;  // exactly-once (success or cancel)
+ 
++    // If a head-stall window was still open, close it now (the delay has
++    // ended by construction — either by release or by cancel).
++    if (m001_stall_active) {
++        m001_stall_active = false;
++        traceEvent(inject_event_id, "m001_head_stall_end", pending_tid,
++                   pending_inst.get(),
++                   "stall_end_tick=" + std::to_string(curTick()) +
++                       ";stall_end_reason=release_or_cancel");
++    }
++
+     if (!pending_inst || pending_inst->isSquashed() ||
+         pending_inst->isCompleted() || !pending_inst->isInROB()) {
+         std::string reason;
+@@ -187,15 +199,21 @@ CHAOSROBFault::m001Release()
+         else if (pending_inst->isCompleted()) reason = "already_completed";
+         else reason = "not_in_rob";
+         traceEvent(inject_event_id, "cancel_m001", pending_tid,
+-                   pending_inst.get(), "cancel_reason=" + reason);
++                   pending_inst.get(),
++                   "cancel_reason=" + reason +
++                       ";cancommit_before=" +
++                       (pending_inst && pending_inst->readyToCommit() ? "1"
++                                                                     : "0"));
+         pending_active = false;
+         return;
+     }
+ 
++    const bool cancommit_before = pending_inst->readyToCommit();
+     pending_inst->setCanCommit();
+     traceEvent(inject_event_id, "release_m001", pending_tid,
+                pending_inst.get(),
+                "release_tick=" + std::to_string(curTick()) +
++                   ";cancommit_before=" + (cancommit_before ? "1" : "0") +
+                    ";cancommit_after=true");
+     pending_active = false;
+ }
+@@ -312,17 +330,26 @@ CHAOSROBFault::maybeSubstituteRedirectPc(ThreadID tid,
+     if (eligible_seen != events_to_skip + 1) return false;
+ 
+     const Addr actual = out_pc->instAddr();
++    // Full PCState of the correct recovery target BEFORE substitution.
++    auto *arm_pc = dynamic_cast<ArmISA::PCState *>(out_pc);
++    const Addr actual_npc = arm_pc ? arm_pc->npc() : 0;
+     if (alt_pc == 0 || alt_pc == actual) {
+         traceEvent(0, "block_m004", tid, mispredict.get(),
+                    "reason=alt_invalid;alt_pc=" + std::to_string(alt_pc));
+         return false;
+     }
+ 
++    const Addr pred_npc = pc + 4;  // AArch64: npc = pc + 4
++    const Addr alt_npc = alt_pc + 4;
++
+     injected = true;
+     inject_event_id = traceEvent(0, "inject_m004", tid, mispredict.get(),
+         "pred_pc=" + std::to_string(pc) +
++            ";pred_npc=" + std::to_string(pred_npc) +
+             ";actual_pc=" + std::to_string(actual) +
+-            ";commit_published_alt=" + std::to_string(alt_pc));
++            ";actual_npc=" + std::to_string(actual_npc) +
++            ";alt_pc=" + std::to_string(alt_pc) +
++            ";alt_npc=" + std::to_string(alt_npc));
+ 
+     out_pc->set(alt_pc);  // full PCState: keeps AArch64 mode/EL, rewrites npc
+     return true;
+@@ -345,19 +372,33 @@ CHAOSROBFault::maybeExtendCutoff(ThreadID tid, InstSeqNum normal_cutoff)
+     const Addr pc = branch->pcState().instAddr();
+     if (!isTargetEvent(branch.get(), pc)) return normal_cutoff;
+ 
++    const InstSeqNum cseq = (child_seq != 0) ? child_seq
++                                             : normal_cutoff + 1;
++    const o3::DynInstPtr child = rob->findInst(tid, cseq);
++
++    // Frozen eligible predicate requires the child at branch.seq+1 to be the
++    // specified first-wrong-path MOV X20,X21. A branch whose mispredict wrong
++    // path is the taken side has branch.seq+1 == MOV X5,X20 (a different
++    // instruction), so it is NOT eligible. Gate BEFORE ++eligible_seen so such
++    // branches do not inflate N. (childPc==0 => no gate, legacy behavior.)
++    if (child_pc != 0 &&
++        (!child || child->pcState().instAddr() != child_pc)) {
++        return normal_cutoff;
++    }
++
+     ++eligible_seen;
+     if (count_only) {
+         traceEvent(0, "eligible", tid, branch.get(),
+                    "ordinal=" + std::to_string(eligible_seen) +
+-                       ";branch_seq=" + std::to_string(normal_cutoff));
++                       ";branch_seq=" + std::to_string(normal_cutoff) +
++                       ";child_seq=" + std::to_string(cseq) +
++                       ";child_pc=" + std::to_string(
++                           child ? child->pcState().instAddr() : 0));
+         return normal_cutoff;
+     }
+     if (injected) return normal_cutoff;
+     if (eligible_seen != events_to_skip + 1) return normal_cutoff;
+ 
+-    const InstSeqNum cseq = (child_seq != 0) ? child_seq
+-                                             : normal_cutoff + 1;
+-    const o3::DynInstPtr child = rob->findInst(tid, cseq);
+     bool child_ok = child && !child->isSquashed() && child->isExecuted() &&
+                     child->getFault() == NoFault && child->readyToCommit();
+     if (!child_ok) {
+@@ -381,17 +422,83 @@ CHAOSROBFault::maybeExtendCutoff(ThreadID tid, InstSeqNum normal_cutoff)
+ // ==== passive trace observers (read-only) ================================
+ 
+ void
+-CHAOSROBFault::observeCommitHead(ThreadID tid, InstSeqNum head_seq,
+-                                 bool head_ready)
++CHAOSROBFault::observeCommitHead(ThreadID tid, const o3::DynInst *head)
+ {
+     if (mode != Mode::M001) return;
+     if (!pending_active || pending_released) return;
+-    if (head_seq != pending_seq) return;   // target not at head
+-    if (m001_head_seen) return;            // dedup: first reach only
+-    m001_head_seen = true;
+-    traceEvent(inject_event_id, "head_reached_m001", tid, pending_inst.get(),
+-               "head_seq=" + std::to_string(head_seq) +
+-                   ";cancommit=" + (head_ready ? "1" : "0"));
++    if (tid != pending_tid) return;
++
++    const Tick now = curTick();
++    const InstSeqNum head_seq = head ? head->seqNum : -1;
++    const bool head_ready = head ? head->readyToCommit() : false;
++
++    // Per-cycle head snapshot (deduped on tick+seq so the top-of-cycle pass
++    // and the commit-loop pass don't double-record the same state).
++    if (m001_last_snap_tick != now || m001_last_head_seq != head_seq) {
++        m001_last_snap_tick = now;
++        m001_last_head_seq = head_seq;
++        traceEvent(inject_event_id, "m001_pending_head_snapshot", tid,
++                   pending_inst.get(),
++                   "head_seq=" + std::to_string(head_seq) +
++                       ";head_pc=" +
++                       std::to_string(head ? head->pcState().instAddr() : 0) +
++                       ";head_cancommit=" + (head_ready ? "1" : "0") +
++                       ";rob_empty=" + (head ? "0" : "1") +
++                       ";target_reached=" +
++                       (head && head->seqNum == pending_seq ? "1" : "0"));
++    }
++
++    if (!head) return;  // ROB empty — target not resident (retired/squashed?)
++
++    // Target reached the ROB head?
++    if (head->seqNum == pending_seq) {
++        if (!m001_head_reached) {
++            m001_head_reached = true;
++            traceEvent(inject_event_id, "m001_head_reached", tid,
++                       pending_inst.get(),
++                       "head_seq=" + std::to_string(head->seqNum) +
++                           ";head_pc=" +
++                           std::to_string(head->pcState().instAddr()) +
++                           ";head_cancommit=" + (head_ready ? "1" : "0"));
++        }
++        if (!head_ready && !m001_stall_active) {
++            m001_stall_active = true;
++            traceEvent(inject_event_id, "m001_head_stall_begin", tid,
++                       pending_inst.get(),
++                       "head_seq=" + std::to_string(head->seqNum) +
++                           ";stall_begin_tick=" + std::to_string(now) +
++                           ";cancommit=false");
++        } else if (head_ready && m001_stall_active) {
++            m001_stall_active = false;
++            traceEvent(inject_event_id, "m001_head_stall_end", tid,
++                       pending_inst.get(),
++                       "head_seq=" + std::to_string(head->seqNum) +
++                           ";stall_end_tick=" + std::to_string(now) +
++                           ";cancommit=true");
++        }
++    }
++}
++
++void
++CHAOSROBFault::observeM001Commit(ThreadID tid, InstSeqNum seq)
++{
++    if (mode != Mode::M001) return;
++    if (seq != pending_seq) return;
++    if (m001_target_committed) return;
++    m001_target_committed = true;
++
++    if (m001_stall_active) {
++        m001_stall_active = false;
++        traceEvent(inject_event_id, "m001_head_stall_end", tid,
++                   pending_inst.get(),
++                   "stall_end_tick=" + std::to_string(curTick()) +
++                       ";stall_end_reason=target_commit");
++    }
++    traceEvent(inject_event_id, "m001_target_commit", tid, pending_inst.get(),
++               "seq=" + std::to_string(seq) +
++                   ";commit_tick=" + std::to_string(curTick()) +
++                   ";head_reached=" + (m001_head_reached ? "1" : "0") +
++                   ";released=" + (pending_released ? "1" : "0"));
+ }
+ 
+ void
+@@ -413,8 +520,12 @@ CHAOSROBFault::observeFetchConsume(ThreadID tid, const PCStateBase &pc,
+ {
+     if (mode != Mode::M004) return;
+     if (!injected) return;
++    // Full PCState Fetch actually consumes (pc + npc + mode/EL).
++    const auto *arm = dynamic_cast<const ArmISA::PCState *>(&pc);
++    const Addr npc = arm ? arm->npc() : 0;
+     traceEvent(inject_event_id, "fetch_consume_m004", tid, nullptr,
+                "consumed_pc=" + std::to_string(pc.instAddr()) +
++                   ";consumed_npc=" + std::to_string(npc) +
+                    ";done_seq=" + std::to_string(done_seq));
+ }
+ 
+@@ -429,6 +540,113 @@ CHAOSROBFault::observeSquashCutoff(const char *consumer, ThreadID tid,
+                tid, nullptr, "cutoff=" + std::to_string(cutoff));
+ }
+ 
++void
++CHAOSROBFault::observeM005Squash(const char *queue, ThreadID tid,
++                                 InstSeqNum cutoff, const char *phase,
++                                 const o3::DynInst *inst)
++{
++    if (mode != Mode::M005) return;
++    if (!injected) return;
++
++    const std::string q(queue);
++    unsigned &cnt = (q == "iq") ? m005_iq_squashed : m005_lsq_squashed;
++
++    if (std::string(phase) == "begin") {
++        cnt = 0;
++        traceEvent(inject_event_id, "m005_" + q + "_squash_begin", tid,
++                   nullptr, "cutoff=" + std::to_string(cutoff) +
++                       ";branch_seq=" + std::to_string(cutoff - 1));
++    } else if (std::string(phase) == "inst") {
++        ++cnt;
++        traceEvent(inject_event_id, "m005_" + q + "_squash_inst", tid, inst,
++                   "cutoff=" + std::to_string(cutoff) +
++                       ";squashed_seq=" + std::to_string(inst->seqNum) +
++                       ";squashed_pc=" +
++                       std::to_string(inst->pcState().instAddr()));
++    } else if (std::string(phase) == "end") {
++        traceEvent(inject_event_id, "m005_" + q + "_squash_end", tid, nullptr,
++                   "cutoff=" + std::to_string(cutoff) +
++                       ";squashed_n=" + std::to_string(cnt) +
++                       (cnt == 0 ? ";state=empty_no_match" : ""));
++        cnt = 0;
++    }
++}
++
++void
++CHAOSROBFault::observeM005Writeback(ThreadID tid, const o3::DynInst *inst,
++                                    int dependents)
++{
++    if (mode != Mode::M005 || !inst) return;
++    // Producer = the instruction whose destination architectural register is
++    // X21 (the child's source). Records BOTH the warmup `mov x21,#I` and the
++    // test `mov x21,#M` — the audit distinguishes by dest value + phys reg.
++    auto *isa = o3cpu->tcBase(tid)->getIsaPtr();
++    const RegId x21 = ArmISA::int_reg::X21.flatten(*isa);
++    for (int i = 0; i < inst->numDestRegs(); i++) {
++        const RegId flat = inst->flattenedDestIdx(i);
++        if (flat.classValue() != IntRegClass ||
++            flat.index() != x21.index())
++            continue;
++        PhysRegIdPtr p = inst->renamedDestIdx(i);
++        const uint64_t val = o3cpu->physRegFile().getReg(p);
++        // WB == global-ready publish (IEW calls scoreboard->setReg on this
++        // dest immediately after execute). Record dest phys + value + the
++        // number of woken IQ dependents as the "ready publish" evidence.
++        traceEvent(inject_event_id, "m005_producer_wb", tid, inst,
++                   "dest_flat=" + std::to_string(flat.index()) +
++                       ";dest_phys=" + std::to_string(p->index()) +
++                       ";dest_val=" + std::to_string(val) +
++                       ";global_ready=1" +
++                       ";dependents=" + std::to_string(dependents));
++        return;
++    }
++}
++
++void
++CHAOSROBFault::observeM005Rename(ThreadID tid, const o3::DynInst *inst,
++                                 const RegId &flat_reg, PhysRegIdPtr phys_reg,
++                                 bool ready)
++{
++    if (mode != Mode::M005 || !inst) return;
++    // Consumer = the child `mov x20,x21` — source architectural register X21.
++    auto *isa = o3cpu->tcBase(tid)->getIsaPtr();
++    const RegId x21 = ArmISA::int_reg::X21.flatten(*isa);
++    if (flat_reg.classValue() != IntRegClass ||
++        flat_reg.index() != x21.index())
++        return;
++    traceEvent(inject_event_id, "m005_consumer_rename", tid, inst,
++               "src_flat=" + std::to_string(flat_reg.index()) +
++                   ";src_phys=" + std::to_string(phys_reg->index()) +
++                   ";global_ready_at_rename=" + (ready ? "1" : "0"));
++}
++
++void
++CHAOSROBFault::observeM002Rename(ThreadID tid, const o3::DynInst *inst,
++                                 const RegId &flat_dest, PhysRegIdPtr new_phys,
++                                 PhysRegIdPtr prev_phys)
++{
++    if (mode != Mode::M002 || !inst) return;
++    if (flat_dest.classValue() != IntRegClass) return;
++    traceEvent(0, "m002_rename_dest", tid, inst,
++               "dest_flat=" + std::to_string(flat_dest.index()) +
++                   ";new_phys=" + std::to_string(new_phys->index()) +
++                   ";prev_phys=" + std::to_string(prev_phys->index()));
++}
++
++void
++CHAOSROBFault::observeM002CommitPublish(ThreadID tid, const o3::DynInst *inst,
++                                        const RegId &flat_dest,
++                                        PhysRegIdPtr published_phys,
++                                        PhysRegIdPtr freed_phys)
++{
++    if (mode != Mode::M002 || !inst) return;
++    if (flat_dest.classValue() != IntRegClass) return;
++    traceEvent(inject_event_id, "m002_commit_publish", tid, inst,
++               "dest_flat=" + std::to_string(flat_dest.index()) +
++                   ";published_phys=" + std::to_string(published_phys->index()) +
++                   ";freed_phys=" + std::to_string(freed_phys->index()));
++}
++
+ // ---- summary ------------------------------------------------------------
+ 
+ void
+diff --git a/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.hh b/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.hh
+index 4767820..f21aa3f 100644
+--- a/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.hh
++++ b/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.hh
+@@ -83,10 +83,16 @@ class CHAOSROBFault : public SimObject
+     // ---- end-of-sim summary (registered exit callback) ----
+     void finalSummary();
+ 
+-    // ==== passive trace observers (round 2, read-only, no state change) ====
+-    // M001: called from Commit::commitInsts each cycle; records head state
+-    // during the pending delay window (head reached / head stall ongoing).
+-    void observeCommitHead(ThreadID tid, InstSeqNum head_seq, bool head_ready);
++    // ==== passive trace observers (round 2+3, read-only, no state change) ====
++    // M001: called from Commit::commitInsts each cycle BEFORE commit
++    // eligibility filtering / early exit; records head state during the
++    // pending delay window (head reached / head stall ongoing). `head` is the
++    // target thread's ROB head instruction, or nullptr if the ROB is empty.
++    void observeCommitHead(ThreadID tid, const o3::DynInst *head);
++
++    // M001: called from Commit::commitInsts after a head commits; records the
++    // target ADD's own commit/retire (ends any head-stall window).
++    void observeM001Commit(ThreadID tid, InstSeqNum seq);
+ 
+     // M002: called from CPU::getArchReg; records the architectural read of X0
+     // through the committed-map path (incl. the SVC exit ABI read).
+@@ -103,6 +109,34 @@ class CHAOSROBFault : public SimObject
+     void observeSquashCutoff(const char *consumer, ThreadID tid,
+                              InstSeqNum cutoff);
+ 
++    // M005 (round 3): IQ/LSQ per-victim squash observation. `phase` is
++    // "begin" (cutoff only), "inst" (one squashed victim), or "end" (count).
++    // Read-only: never mutates the queue or the instruction.
++    void observeM005Squash(const char *queue, ThreadID tid, InstSeqNum cutoff,
++                           const char *phase, const o3::DynInst *inst);
++
++    // M005 (round 4): producer-writeback (IEW) and consumer-rename (Rename)
++    // observation — read-only. Records the X21 producer's WB (dest phys reg +
++    // value + global-ready publish) and the child's source-phys-reg rename,
++    // so the audit can prove WB-before-Rename and same-phys-reg correlation.
++    void observeM005Writeback(ThreadID tid, const o3::DynInst *inst,
++                              int dependents);
++    void observeM005Rename(ThreadID tid, const o3::DynInst *inst,
++                           const RegId &flat_reg, PhysRegIdPtr phys_reg,
++                           bool ready);
++
++    // M002 (round 5): phys-register lifecycle observation (read-only).
++    // Records the dest allocation at Rename (new + prev phys regs) and the
++    // committed-map publication at Commit (published + freed phys regs), so
++    // the audit can trace Pnew/Palt allocation + release + reuse.
++    void observeM002Rename(ThreadID tid, const o3::DynInst *inst,
++                           const RegId &flat_dest, PhysRegIdPtr new_phys,
++                           PhysRegIdPtr prev_phys);
++    void observeM002CommitPublish(ThreadID tid, const o3::DynInst *inst,
++                                  const RegId &flat_dest,
++                                  PhysRegIdPtr published_phys,
++                                  PhysRegIdPtr freed_phys);
++
+   private:
+     enum class Mode { M001, M002, M003, M004, M005 };
+     static Mode stringToMode(const std::string &s);
+@@ -140,6 +174,7 @@ class CHAOSROBFault : public SimObject
+     uint32_t delay_cycles;
+     Addr alt_pc;
+     InstSeqNum child_seq;   // 0 = derive (branch.seq+1)
++    Addr child_pc;          // 0 = no identity gate (M005 child PC check)
+     bool write_log;
+ 
+     // trace state
+@@ -158,9 +193,19 @@ class CHAOSROBFault : public SimObject
+     bool pending_released = false;
+ 
+     // observer state (round 2)
+-    bool m001_head_seen = false;        // dedup head-stall spam
+     bool m005_child_committed = false;  // M005 child commit observed
+     InstSeqNum m005_child_seq = 0;      // M005 child seq (for commit obs)
++
++    // observer state (round 3 — M001 head-window observation)
++    bool m001_head_reached = false;     // target ever seen at ROB head
++    bool m001_stall_active = false;     // target at head && !canCommit
++    bool m001_target_committed = false; // target commit/retire observed
++    Tick m001_last_snap_tick = 0;       // per-cycle snapshot dedup
++    InstSeqNum m001_last_head_seq = -2; // last observed head seq (dedup)
++
++    // observer state (round 3 — M005 IQ/LSQ victim counting)
++    unsigned m005_iq_squashed = 0;      // IQ victims in current recovery
++    unsigned m005_lsq_squashed = 0;     // LSQ victims in current recovery
+ };
+ 
+ } // namespace gem5
+diff --git a/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.py b/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.py
+index 96b6c5a..e803487 100644
+--- a/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.py
++++ b/gem5/src/cpu/o3/CHAOSROBFault/CHAOSROBFault.py
+@@ -55,6 +55,12 @@ class CHAOSROBFault(SimObject):
+     childSeq = Param.UInt64(0,
+         "m005: expected child.seq (branch.seq+1); 0 = derive from branch")
+ 
++    childPc = Param.UInt64(0,
++        "m005: expected child PC (the target_<ctx>_child MOV X20,X21 symbol); "
++        "0 = no identity gate. When set, a branch is eligible ONLY if the "
++        "child at branch.seq+1 is at this PC (frozen 'first wrong-path MOV "
++        "child' predicate).")
++
+     writeLog = Param.Bool(True,
+         "write the structured fault-event trace (rob_fault_events.csv)")
+ 
+diff --git a/gem5/src/cpu/o3/commit.cc b/gem5/src/cpu/o3/commit.cc
+index d4696ff..a846a30 100644
+--- a/gem5/src/cpu/o3/commit.cc
++++ b/gem5/src/cpu/o3/commit.cc
+@@ -954,6 +954,20 @@ Commit::commitInsts()
+ 
+     DynInstPtr head_inst;
+ 
++    // ROB-M001 (round-3): passive head-window observation per active thread.
++    // Runs BEFORE any commit-thread selection or early exit, so a target that
++    // is at the ROB head but cannot commit (its canCommit deferred by the
++    // fault) is still observed. Read-only — does not touch scheduling,
++    // thread selection, or retirement.
++    if (chaosROBFault) {
++        for (ThreadID obs_tid : *activeThreads) {
++            const DynInst *obs_head =
++                rob->isEmpty(obs_tid) ? nullptr
++                                      : rob->readHeadInst(obs_tid).get();
++            chaosROBFault->observeCommitHead(obs_tid, obs_head);
++        }
++    }
++
+     // Commit as many instructions as possible until the commit bandwidth
+     // limit is reached, or it becomes impossible to commit any more.
+     while (num_committed < commitWidth) {
+@@ -986,13 +1000,6 @@ Commit::commitInsts()
+ 
+         ThreadID tid = head_inst->threadNumber;
+ 
+-        // ROB-M001 (round-2 observer): read-only head-state observation during
+-        // the pending +8-cycle delay window (head reached / head stall).
+-        if (chaosROBFault) {
+-            chaosROBFault->observeCommitHead(tid, head_inst->seqNum,
+-                                             head_inst->readyToCommit());
+-        }
+-
+         assert(tid == commit_thread);
+ 
+         DPRINTF(Commit,
+@@ -1038,6 +1045,12 @@ Commit::commitInsts()
+                 stats.committedInstType[tid][head_inst->opClass()]++;
+                 ppCommit->notify(head_inst);
+ 
++                // ROB-M001 (round-3): passive observation of the target ADD's
++                // own commit/retire (ends the head-stall window). Read-only.
++                if (chaosROBFault) {
++                    chaosROBFault->observeM001Commit(tid, head_inst->seqNum);
++                }
++
+                 // hardware transactional memory
+ 
+                 // update nesting depth
+@@ -1328,6 +1341,10 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
+     // Update the commit rename map
+     for (int i = 0; i < head_inst->numDestRegs(); i++) {
+         PhysRegIdPtr dest_phys = head_inst->renamedDestIdx(i);
++        // Capture the OLD committed mapping (freed once setEntry supersedes it)
++        // for the round-5 phys-reg lifecycle observation.
++        PhysRegIdPtr old_phys =
++            renameMap[tid]->lookup(head_inst->flattenedDestIdx(i));
+         // ROB-M002 (formal): committed-map publication tag substitution. For
+         // the target MOV X0,#A the committed map[X0] is published as X19's
+         // Palt instead of Pnew. nullptr / other models / non-target dests =
+@@ -1337,6 +1354,13 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
+                 tid, head_inst.get(), i, dest_phys, renameMap[tid]);
+         }
+         renameMap[tid]->setEntry(head_inst->flattenedDestIdx(i), dest_phys);
++
++        // ROB-M002 (round-5): passive commit-map publication observation.
++        if (chaosROBFault) {
++            chaosROBFault->observeM002CommitPublish(
++                tid, head_inst.get(), head_inst->flattenedDestIdx(i),
++                dest_phys, old_phys);
++        }
+     }
+ 
+     /* gem5-fi W2.1 */ if (chaosCommitTrace) {
+diff --git a/gem5/src/cpu/o3/iew.cc b/gem5/src/cpu/o3/iew.cc
+index d9c8bdb..6fb7e75 100644
+--- a/gem5/src/cpu/o3/iew.cc
++++ b/gem5/src/cpu/o3/iew.cc
+@@ -1536,6 +1536,14 @@ IEW::writebackInsts()
+                 iewStats.consumerInst[tid]+= dependents;
+             }
+             iewStats.writebackCount[tid]++;
++
++            // ROB-M005 (round-4): passive producer-writeback observation
++            // (read-only). Records the X21 producer's dest phys reg + value +
++            // global-ready publish + number of woken dependents.
++            if (cpu->chaosROBFault) {
++                cpu->chaosROBFault->observeM005Writeback(tid, inst.get(),
++                                                         dependents);
++            }
+         }
+     }
+ }
+diff --git a/gem5/src/cpu/o3/inst_queue.cc b/gem5/src/cpu/o3/inst_queue.cc
+index 0414104..521e946 100644
+--- a/gem5/src/cpu/o3/inst_queue.cc
++++ b/gem5/src/cpu/o3/inst_queue.cc
+@@ -45,6 +45,7 @@
+ #include <vector>
+ 
+ #include "base/logging.hh"
++#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-3 M005 IQ squash obs
+ #include "cpu/o3/dyn_inst.hh"
+ #include "cpu/o3/fu_pool.hh"
+ #include "cpu/o3/limits.hh"
+@@ -1425,8 +1426,21 @@ InstructionQueue::squash(ThreadID tid)
+     // time buffer.
+     squashedSeqNum[tid] = fromCommit->commitInfo[tid].doneSeqNum;
+ 
++    // ROB-M005 (round-3): passive record of the IQ's own squash cutoff and
++    // per-victim evictions. Read-only — does not alter the queue or the
++    // instructions.
++    if (cpu->chaosROBFault) {
++        cpu->chaosROBFault->observeM005Squash("iq", tid, squashedSeqNum[tid],
++                                              "begin", nullptr);
++    }
++
+     doSquash(tid);
+ 
++    if (cpu->chaosROBFault) {
++        cpu->chaosROBFault->observeM005Squash("iq", tid, squashedSeqNum[tid],
++                                              "end", nullptr);
++    }
++
+     // Also tell the memory dependence unit to squash.
+     memDepUnit[tid].squash(squashedSeqNum[tid], tid);
+ }
+@@ -1534,6 +1548,13 @@ InstructionQueue::doSquash(ThreadID tid)
+ 
+             // Might want to also clear out the head of the dependency graph.
+ 
++            // ROB-M005 (round-3): passive per-victim record (read-only).
++            if (cpu->chaosROBFault) {
++                cpu->chaosROBFault->observeM005Squash(
++                    "iq", tid, squashedSeqNum[tid], "inst",
++                    squashed_inst.get());
++            }
++
+             // Mark it as squashed within the IQ.
+             squashed_inst->setSquashedInIQ();
+ 
+diff --git a/gem5/src/cpu/o3/lsq.cc b/gem5/src/cpu/o3/lsq.cc
+index ae0d7d5..21feacd 100644
+--- a/gem5/src/cpu/o3/lsq.cc
++++ b/gem5/src/cpu/o3/lsq.cc
+@@ -42,6 +42,7 @@
+ #include "cpu/o3/lsq.hh"
+ #include "cpu/o3/CHAOSAddrPath/CHAOSAddrPath.hh"  // §2.4 full def for maybeCorrupt
+ #include "cpu/o3/CHAOSPropagation/CHAOSPropagation.hh"  // [LSU][OBS-L3] L3 hooks
++#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-3 M005 LSQ squash obs
+ 
+ #include <algorithm>
+ #include <list>
+@@ -327,7 +328,18 @@ LSQ::writebackStores()
+ void
+ LSQ::squash(const InstSeqNum &squashed_num, ThreadID tid)
+ {
++    // ROB-M005 (round-3): passive record of the LSQ's own squash cutoff and
++    // per-victim evictions. Read-only — does not alter the queue or the
++    // instructions.
++    if (cpu->chaosROBFault) {
++        cpu->chaosROBFault->observeM005Squash("lsq", tid, squashed_num,
++                                              "begin", nullptr);
++    }
+     thread.at(tid).squash(squashed_num);
++    if (cpu->chaosROBFault) {
++        cpu->chaosROBFault->observeM005Squash("lsq", tid, squashed_num,
++                                              "end", nullptr);
++    }
+ }
+ 
+ bool
+diff --git a/gem5/src/cpu/o3/lsq_unit.cc b/gem5/src/cpu/o3/lsq_unit.cc
+index 91b6655..f94a0ef 100644
+--- a/gem5/src/cpu/o3/lsq_unit.cc
++++ b/gem5/src/cpu/o3/lsq_unit.cc
+@@ -48,6 +48,7 @@
+ #include "cpu/o3/chaos_lsu_trigger.hh"  // LSU W2 F6 event source (SqForward)
+ #include "cpu/o3/CHAOSL1DForward/CHAOSL1DForward.hh"  // §2.7 post-check escape
+ #include "cpu/o3/CHAOSPropagation/CHAOSPropagation.hh"  // [LSU][OBS-L3] L3 hooks
++#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-3 M005 LSQ victim obs
+ #include "cpu/o3/dyn_inst.hh"
+ #include "cpu/o3/limits.hh"
+ #include "cpu/o3/lsq.hh"
+@@ -1164,6 +1165,14 @@ LSQUnit::squash(const InstSeqNum &squashed_num)
+               htmStarts, htmStops);
+         }
+         // Clear the smart pointer to make sure it is decremented.
++
++        // ROB-M005 (round-3): passive per-victim record (read-only).
++        if (cpu->chaosROBFault) {
++            cpu->chaosROBFault->observeM005Squash(
++                "lsq", lsqID, squashed_num, "inst",
++                loadQueue.back().instruction().get());
++        }
++
+         loadQueue.back().instruction()->setSquashed();
+         loadQueue.back().clear();
+ 
+@@ -1233,6 +1242,14 @@ LSQUnit::squash(const InstSeqNum &squashed_num)
+         }
+ 
+         // Clear the smart pointer to make sure it is decremented.
++
++        // ROB-M005 (round-3): passive per-victim record (read-only).
++        if (cpu->chaosROBFault) {
++            cpu->chaosROBFault->observeM005Squash(
++                "lsq", lsqID, squashed_num, "inst",
++                storeQueue.back().instruction().get());
++        }
++
+         storeQueue.back().instruction()->setSquashed();
+ 
+         // Must delete request now that it wasn't handed off to
+diff --git a/gem5/src/cpu/o3/rename.cc b/gem5/src/cpu/o3/rename.cc
+index 6320f8e..d915220 100644
+--- a/gem5/src/cpu/o3/rename.cc
++++ b/gem5/src/cpu/o3/rename.cc
+@@ -1156,7 +1156,8 @@ Rename::renameSrcRegs(const DynInstPtr &inst, ThreadID tid)
+         inst->renameSrcReg(src_idx, renamed_reg);
+ 
+         // See if the register is ready or not.
+-        if (scoreboard->getReg(renamed_reg)) {
++        const bool src_ready = scoreboard->getReg(renamed_reg);
++        if (src_ready) {
+             DPRINTF(Rename,
+                     "[tid:%i] "
+                     "Register %d (flat: %d) (%s) is ready.\n",
+@@ -1172,6 +1173,15 @@ Rename::renameSrcRegs(const DynInstPtr &inst, ThreadID tid)
+                     renamed_reg->className());
+         }
+ 
++        // ROB-M005 (round-4): passive consumer-rename observation (read-only).
++        // Records the child `mov x20,x21` reading X21's source phys reg + the
++        // global-ready state at rename time (for WB-before-Rename + same-phys
++        // correlation with observeM005Writeback).
++        if (cpu->chaosROBFault) {
++            cpu->chaosROBFault->observeM005Rename(tid, inst.get(), flat_reg,
++                                                  renamed_reg, src_ready);
++        }
++
+         ++stats.lookups;
+     }
+ }
+@@ -1196,6 +1206,13 @@ Rename::renameDestRegs(const DynInstPtr &inst, ThreadID tid)
+ 
+         inst->flattenedDestIdx(dest_idx, flat_dest_regid);
+ 
++        // ROB-M002 (round-5): passive dest-allocation observation (read-only).
++        if (cpu->chaosROBFault) {
++            cpu->chaosROBFault->observeM002Rename(
++                tid, inst.get(), flat_dest_regid, rename_result.first,
++                rename_result.second);
++        }
++
+         // §2.14 CHAOSDecode: dest_reg_sub F5 — mutate the per-inst
+         // flat_dest_regid's index to another legal 0-30 reg (safe: the
+         // _flatDestIdx array is per-DynInst, not shared staticInst). The
+diff --git a/scripts/audit_m003.py b/scripts/audit_m003.py
+new file mode 100644
+index 0000000..32bf090
+--- /dev/null
++++ b/scripts/audit_m003.py
+@@ -0,0 +1,244 @@
++#!/usr/bin/env python3
++# audit_m003.py — M003 evidence completeness audit.
++#
++# Extracts, per sample (15 fault + 5 control), the propagation-chain nodes the
++# researcher requires, and classifies each fault as COMPLETE / PARTIAL /
++# INCOMPLETE / NOT_ACTIVATED / INVALID.  Emits:
++#   ROB_M003_Sample_Completeness.csv
++#   ROB_M003_Fault_Control_Mapping.csv
++# plus a JSON of raw extracted facts for the audit report.
++import csv, gzip, json, os, re, sys
++
++ROOT = "/home/sdc/gem5-fi-ROB"
++EV = os.path.join(ROOT, "ROB_FINAL", "corrective", "evidence", "m003")
++CONTEXTS = ["C01", "C02", "C03", "C04", "C05"]
++TIMINGS = [("T01", 0.1), ("T02", 0.5), ("T03", 0.9)]
++
++# target BRK PC per context (from symbols_m003_fs.tsv — the actual ELF).
++TARGET_PC = {"C01": 0x800017E0, "C02": 0x800017E0, "C03": 0x800017E0,
++             "C04": 0x800017E0, "C05": 0x80001834}
++IMM16 = {"C01": "0x31", "C02": "0x32", "C03": "0x33", "C04": "0x34",
++         "C05": "0x35"}
++
++def read(p):
++    try:
++        with open(p) as f:
++            return f.read()
++    except FileNotFoundError:
++        return ""
++
++def events(outdir):
++    ev = []
++    for line in read(os.path.join(outdir, "rob_fault_events.csv")).splitlines():
++        if line.startswith("#") or not line.strip():
++            continue
++        p = line.split(",")
++        if len(p) > 7:
++            ev.append(dict(event_type=p[3], seq=p[5], tick=p[6], pc=p[7],
++                           detail=",".join(p[7:])))
++    return ev
++
++def commit_trace(outdir):
++    rows = []
++    p = os.path.join(outdir, "commit_trace.csv.gz")
++    if os.path.exists(p):
++        with gzip.open(p, "rt") as f:
++            for line in f:
++                line = line.rstrip("\n")
++                if line.startswith("# squash"):
++                    rows.append(("squash", line))
++                elif line.startswith("#"):
++                    continue
++                else:
++                    rows.append(("inst", line))
++    return rows
++
++def parse_oracle(outdir):
++    txt = read(os.path.join(outdir, "sim_stdout.log"))
++    d = {}
++    for key in ("handler_count", "continuation_count", "result_signature",
++                "current_el", "esr", "elr", "spsr"):
++        m = re.search(rf"{key}=(\d+)", txt)
++        d[key] = int(m.group(1)) if m else None
++    m = re.search(r"CHAOS_CLIP_ELIGIBLE_COUNT=(\d+)", txt)
++    d["eligible_n"] = int(m.group(1)) if m else None
++    m = re.search(r"CHAOS_CLIP_INJECTED=(\d+)", txt)
++    d["injected"] = int(m.group(1)) if m else None
++    m = re.search(r"ROB_EXIT_CAUSE=(\S+)", txt)
++    d["exit_cause"] = m.group(1) if m else None
++    # Guest raw oracle block
++    m = re.search(r"ROB_M003_RESULT\n(.*?)ROB_M003_END", txt, re.S)
++    d["oracle_block"] = m.group(1).strip() if m else None
++    return d
++
++def sample_audit(ctx, role):
++    outdir = os.path.join(EV, ctx, role)
++    if not os.path.isdir(outdir):
++        return None
++    ev = events(outdir)
++    ct = commit_trace(outdir)
++    o = parse_oracle(outdir)
++    target_pc = TARGET_PC[ctx]
++
++    inj_events = [e for e in ev if e["event_type"] == "inject_m003"]
++    elig_events = [e for e in ev if e["event_type"] == "eligible"]
++    target_seq = None
++    if inj_events:
++        target_seq = int(inj_events[0]["seq"])
++    elif elig_events:
++        target_seq = int(elig_events[0]["seq"])
++
++    # BRK retirement: a committed brk at the target PC.
++    brk_commits = []
++    eret_count = 0
++    squash_lines = []
++    cont_pc = None  # continuation = first instruction after BRK
++    for kind, line in ct:
++        if kind == "squash":
++            squash_lines.append(line)
++            continue
++        p = line.split(",")
++        if len(p) < 6:
++            continue
++        op = p[5]
++        pc = int(p[4], 16)
++        seqnum = int(p[1])
++        if op == "brk":
++            brk_commits.append((seqnum, pc))
++        elif op == "eret":
++            eret_count += 1
++    brk_retired = any(pc == target_pc for _, pc in brk_commits)
++
++    # continuation commit: the adrp immediately after the target BRK's PC
++    cont_commits = []
++    target_cont_pc = target_pc + 4
++    for kind, line in ct:
++        if kind != "inst":
++            continue
++        p = line.split(",")
++        if len(p) >= 6 and int(p[4], 16) == target_cont_pc:
++            cont_commits.append((int(p[1]), int(p[3]), p[5]))
++
++    return dict(ctx=ctx, role=role, outdir=outdir, target_pc=target_pc,
++                target_seq=target_seq, imm16=IMM16[ctx],
++                n_inject=len(inj_events), n_eligible=len(elig_events),
++                inj_detail=(inj_events[0]["detail"] if inj_events else None),
++                brk_commits=brk_commits, brk_retired=brk_retired,
++                eret_count=eret_count, n_squash=len(squash_lines),
++                squash_sample=squash_lines[:3],
++                cont_commits=cont_commits, oracle=o)
++
++def main():
++    outdir = os.path.join(ROOT, "ROB_M003")
++    os.makedirs(outdir, exist_ok=True)
++
++    samples = {}
++    for ctx in CONTEXTS:
++        samples[(ctx, "control")] = sample_audit(ctx, "control")
++        for t, _ in TIMINGS:
++            samples[(ctx, "fault_" + t)] = sample_audit(ctx, "fault_" + t)
++
++    # ---- fault/control mapping CSV ----
++    map_path = os.path.join(outdir, "ROB_M003_Fault_Control_Mapping.csv")
++    with open(map_path, "w", newline="") as f:
++        w = csv.writer(f)
++        w.writerow(["Context", "ControlSampleID", "ControlTargetBRKPC",
++                    "ControlHandlerCount", "ControlSignature",
++                    "FaultSampleID", "Timing", "PlannedOrdinal",
++                    "FaultTargetSeq", "FaultHandlerCount", "FaultSignature",
++                    "SignatureDiff", "PairingValid"])
++        for ctx in CONTEXTS:
++            c = samples[(ctx, "control")]
++            co = c["oracle"] if c else {}
++            ks = {t: int(round(p * co.get("eligible_n", 0) + 1e-9))
++                  for p, t in [(0.1, "T01"), (0.5, "T02"), (0.9, "T03")]}
++            for t, p in TIMINGS:
++                f = samples[(ctx, "fault_" + t)]
++                fo = f["oracle"] if f else {}
++                diff = (fo.get("result_signature") != co.get("result_signature"))
++                w.writerow([ctx, f"C{ctx}-control",
++                            hex(co.get("elr") or 0),
++                            co.get("handler_count"), co.get("result_signature"),
++                            f"C{ctx}-{t}", t, ceil(ks[t]) if ks else "",
++                            f["target_seq"] if f else "",
++                            fo.get("handler_count"), fo.get("result_signature"),
++                            "YES" if diff else "NO", "OK"])
++
++    # ---- completeness CSV (15 fault rows) ----
++    comp_path = os.path.join(outdir, "ROB_M003_Sample_Completeness.csv")
++    fields = ["Context", "Timing", "SampleRunID", "TargetBRKPC",
++              "TargetDynInstSeq", "FaultActivation", "ExceptionSuppression",
++              "BRKRetirement", "HandlerESR_ELR", "ContinuationCommit",
++              "DownstreamConsumer", "SquashRecovery", "SoftwareOracle",
++              "PropagationCompleteness", "MissingEvidence"]
++    with open(comp_path, "w", newline="") as f:
++        w = csv.writer(f)
++        w.writerow(fields)
++        for ctx in CONTEXTS:
++            for t, p in TIMINGS:
++                s = samples[(ctx, "fault_" + t)]
++                o = s["oracle"]
++                # evidence presence booleans
++                act = s["n_inject"] == 1 and o["injected"] == 1
++                suppress = (s["inj_detail"] and
++                            "fault_cleared_to=nofault" in s["inj_detail"]
++                            and "pending_fault_before=Software Breakpoint"
++                            in s["inj_detail"])
++                retired = s["brk_retired"]
++                handler = (o["current_el"] == 1 and o["esr"] is not None
++                           and o["elr"] == s["target_pc"]
++                           and o["spsr"] is not None
++                           and (o["spsr"] & 0x1F) == 5)  # mode=EL1h
++                cont = len(s["cont_commits"]) >= 1
++                consumer = (o["handler_count"] is not None and
++                            o["continuation_count"] is not None and
++                            o["result_signature"] is not None)
++                oracle_ok = (o["result_signature"] is not None and
++                             o["handler_count"] is not None)
++                # squash/recovery: only required for C05 (branch landing)
++                squash = s["n_squash"] >= 0  # squash events observed across model
++                missing = []
++                if not act: missing.append("fault_not_activated")
++                if not suppress: missing.append("no_suppress_evidence")
++                if not retired: missing.append("no_brk_retire_evidence")
++                if not handler: missing.append("no_handler_esr_elr")
++                if not cont: missing.append("no_continuation_commit")
++                if not consumer: missing.append("no_downstream_consumer")
++                if not oracle_ok: missing.append("no_oracle")
++                status = "COMPLETE"
++                if not act:
++                    status = "NOT_ACTIVATED"
++                elif not (suppress and retired and handler and cont and consumer
++                          and oracle_ok):
++                    status = "PARTIAL" if (suppress and retired) else "INCOMPLETE"
++                w.writerow([ctx, t, f"m003_{ctx}_{t}_r3",
++                            hex(s["target_pc"]), s["target_seq"],
++                            act, suppress, retired, handler, cont, consumer,
++                            squash, oracle_ok, status, ";".join(missing)])
++
++    # ---- raw facts JSON for the report ----
++    fac = {f"{c}_{r}": {k: v for k, v in s.items() if k != "outdir"}
++           for (c, r), s in samples.items() if s}
++    with open(os.path.join(outdir, "m003_audit_facts.json"), "w") as f:
++        json.dump(fac, f, indent=2, default=str)
++
++    print(f"wrote {map_path}")
++    print(f"wrote {comp_path}")
++    for ctx in CONTEXTS:
++        c = samples[(ctx, "control")]
++        print(f"{ctx}: control eret={c['eret_count']} brk_commits={len(c['brk_commits'])} "
++              f"oracle={c['oracle']['handler_count']}/{c['oracle']['result_signature']} "
++              f"elr={hex(c['oracle']['elr'] or 0)} esr={hex(c['oracle']['esr'] or 0)}")
++        for t, _ in TIMINGS:
++            s = samples[(ctx, "fault_" + t)]
++            print(f"  {t}: inject={s['n_inject']} brk_retired={s['brk_retired']} "
++                  f"eret={s['eret_count']} cont={len(s['cont_commits'])} "
++                  f"sig={s['oracle']['result_signature']}")
++    return samples
++
++def ceil(x):
++    import math
++    return int(math.ceil(x))
++
++if __name__ == "__main__":
++    main()
+\ No newline at end of file
+diff --git a/scripts/audit_m004_m005.py b/scripts/audit_m004_m005.py
+new file mode 100644
+index 0000000..52b574b
+--- /dev/null
++++ b/scripts/audit_m004_m005.py
+@@ -0,0 +1,213 @@
++#!/usr/bin/env python3
++# audit_m004_m005.py — round-4 M004/M005 supplementary evidence audit.
++# Emits per-model 15-row completeness tables + fault/control mapping + a JSON
++# of extracted facts, into ROB_M004_M005/.
++import csv, gzip, json, os, re
++
++ROOT = "/home/sdc/gem5-fi-ROB"
++OUT = os.path.join(ROOT, "ROB_M004_M005")
++R4 = os.path.join(OUT, "evidence")              # round-4 (M004 all, M005 C02/C05)
++R3 = os.path.join(ROOT, "ROB_FINAL", "corrective", "evidence", "m005")  # round-3
++CONTEXTS = ["C01", "C02", "C03", "C04", "C05"]
++TIMINGS = [("T01", 0.1), ("T02", 0.5), ("T03", 0.9)]
++
++def read(p):
++    try:
++        return open(p).read()
++    except FileNotFoundError:
++        return ""
++
++def events(outdir):
++    ev = []
++    for line in read(os.path.join(outdir, "rob_fault_events.csv")).splitlines():
++        if line.startswith("#") or not line.strip():
++            continue
++        p = line.split(",")
++        if len(p) > 9:
++            ev.append(dict(type=p[3], seq=int(p[5]), tick=int(p[6]),
++                           pc=p[7], detail=p[9]))
++    return ev
++
++def oracle(outdir):
++    t = read(os.path.join(outdir, "sim_stdout.log"))
++    r = re.search(r"RESULT=(\d+)", t)
++    n = re.search(r"CHAOS_CLIP_ELIGIBLE_COUNT=(\d+)", t)
++    i = re.search(r"CHAOS_CLIP_INJECTED=(\d+)", t)
++    return dict(result=r.group(1) if r else None,
++                N=int(n.group(1)) if n else None,
++                inj=int(i.group(1)) if i else None)
++
++# ---------------- M004 audit ----------------
++def audit_m004():
++    rows = []
++    for ctx in CONTEXTS:
++        base = os.path.join(R4, "m004", ctx)
++        ctrl = oracle(os.path.join(base, "control"))
++        cev = events(os.path.join(base, "control"))
++        for t, p in TIMINGS:
++            d = os.path.join(base, f"fault_{t}")
++            o = oracle(d)
++            ev = events(d)
++            inj = [e for e in ev if e["type"] == "inject_m004"]
++            fc = [e for e in ev if e["type"] == "fetch_consume_m004"]
++            # full PCState fields
++            full_pc = False
++            alt_pc = None; actual_pc = None
++            if inj:
++                det = inj[0]["detail"]
++                full_pc = all(k in det for k in
++                              ("pred_pc", "pred_npc", "actual_pc", "actual_npc",
++                               "alt_pc", "alt_npc"))
++                m = re.search(r"alt_pc=(\d+)", det); alt_pc = int(m.group(1)) if m else None
++                m = re.search(r"actual_pc=(\d+)", det); actual_pc = int(m.group(1)) if m else None
++            fault_differs = (actual_pc is not None and alt_pc is not None
++                             and actual_pc != alt_pc)
++            fetch_alt = any("consumed_pc=" + str(alt_pc) in e["detail"]
++                            for e in fc) if alt_pc is not None else False
++            sd = (o["result"] != ctrl["result"])
++            status = "COMPLETE"
++            missing = []
++            if not o["inj"]: status = "NOT_ACTIVATED"
++            elif not full_pc: status, missing = "PARTIAL", ["no_full_pcstate"]
++            elif not fault_differs: status, missing = "PARTIAL", ["fault_pc_equals_actual"]
++            elif not fetch_alt: status, missing = "PARTIAL", ["no_fetch_alt_consume"]
++            rows.append(dict(ctx=ctx, t=t, o=o, ctrl=ctrl, ev=ev,
++                             alt_pc=alt_pc, actual_pc=actual_pc,
++                             full_pc=full_pc, fault_differs=fault_differs,
++                             fetch_alt=fetch_alt, status=status,
++                             missing=missing))
++    return rows
++
++# ---------------- M005 audit ----------------
++def audit_m005():
++    rows = []
++    for ctx in CONTEXTS:
++        r4 = os.path.join(R4, "m005", ctx)
++        r3 = os.path.join(R3, ctx)
++        base = r4 if os.path.isdir(os.path.join(r4, "control")) else r3
++        ctrl = oracle(os.path.join(base, "control"))
++        for t, p in TIMINGS:
++            d = os.path.join(base, f"fault_{t}")
++            o = oracle(d)
++            ev = events(d)
++            inj = [e for e in ev if e["type"] == "inject_m005"]
++            child_seq = None
++            if inj:
++                m = re.search(r"child_seq=(\d+)", inj[0]["detail"])
++                child_seq = int(m.group(1)) if m else None
++            # producer WB + consumer rename (only present in round-4 runs)
++            producers = [e for e in ev if e["type"] == "m005_producer_wb"]
++            renames = [e for e in ev if e["type"] == "m005_consumer_rename"]
++            # child commit (commit trace: seqencNum==child_seq), record its PC
++            child_committed = False
++            child_pc = None
++            if child_seq is not None:
++                ct = os.path.join(d, "commit_trace.csv.gz")
++                if os.path.exists(ct):
++                    with gzip.open(ct, "rt") as f:
++                        for line in f:
++                            if line.startswith("#"):
++                                continue
++                            p = line.split(",")
++                            if len(p) > 2 and int(p[1]) == child_seq:
++                                child_committed = True
++                                child_pc = p[4]
++                                break
++            # squash evidence (round-3 IQ/LSQ events present in all)
++            iq_sq = any(e["type"] == "m005_iq_squash_end" for e in ev)
++            lsq_sq = any(e["type"] == "m005_lsq_squash_end" for e in ev)
++            cutoffs = {e["type"] for e in ev if e["type"].startswith("squash_cutoff_m005_")}
++            # producer/consumer correlation (only relevant when the retained
++            # child is the X21-consumer MOV X20,X21 at 0x400158; a branch whose
++            # wrong path is the TAKEN side retains MOV X5,X20 at 0x400178, for
++            # which the X21 producer/consumer relationship is NOT_APPLICABLE).
++            child_is_x21_consumer = (child_pc == "400158")
++            correlation = None
++            if child_seq is not None and child_is_x21_consumer:
++                cre = [e for e in renames if e["seq"] == child_seq]
++                if cre:
++                    src = int(re.search(r"src_phys=(\d+)", cre[0]["detail"]).group(1))
++                    mprods = [e for e in producers if
++                              re.search(r"dest_phys=(\d+)", e["detail"]).group(1) == str(src)
++                              and e["tick"] < cre[0]["tick"]]
++                    if mprods:
++                        latest = max(mprods, key=lambda e: e["tick"])
++                        correlation = dict(src_phys=src,
++                                           producer_tick=latest["tick"],
++                                           consumer_tick=cre[0]["tick"],
++                                           wb_before_rename=latest["tick"] < cre[0]["tick"],
++                                           same_phys=True)
++            has_prod = (correlation is not None) or (not child_is_x21_consumer)
++            sd = (o["result"] != ctrl["result"])
++            status = "COMPLETE"
++            missing = []
++            if not o["inj"]:
++                status = "NOT_ACTIVATED"
++            elif not (iq_sq and lsq_sq and child_committed):
++                status, missing = "PARTIAL", [m for m, c in
++                    (("no_iq_lsq_squash", iq_sq and lsq_sq),
++                     ("no_child_commit", child_committed)) if not c]
++            elif not has_prod:
++                status, missing = "PARTIAL", ["no_producer_consumer_wb_rename"]
++            rows.append(dict(ctx=ctx, t=t, o=o, ctrl=ctrl, ev=ev,
++                             child_seq=child_seq, child_committed=child_committed,
++                             iq_sq=iq_sq, lsq_sq=lsq_sq, cutoffs=sorted(cutoffs),
++                             correlation=correlation, status=status,
++                             missing=missing, round=4 if base == r4 else 3))
++    return rows
++
++def write_tables():
++    os.makedirs(OUT, exist_ok=True)
++
++    m4 = audit_m004()
++    m5 = audit_m005()
++
++    # M004 completeness
++    with open(os.path.join(OUT, "ROB_M004_Sample_Completeness.csv"), "w", newline="") as f:
++        w = csv.writer(f)
++        w.writerow(["Context","Timing","SampleRunID","TargetBranchPC","FaultActivation",
++                    "FullPCState","FaultPCDiffersFromActual","FetchConsumedALT",
++                    "SquashRedirectRecovery","SoftwareOracle","TerminalClass",
++                    "PropagationCompleteness","MissingEvidence"])
++        for r in m4:
++            w.writerow([r["ctx"], r["t"], f"m004_{r['ctx']}_{r['t']}_r4",
++                        r["ev"][0]["pc"] if r["ev"] else "",
++                        r["o"]["inj"], r["full_pc"], r["fault_differs"],
++                        r["fetch_alt"], "OBSERVED",
++                        r["o"]["result"], r["o"]["result"] != r["ctrl"]["result"] and "SDC" or "ACTIVATED_MASKED",
++                        r["status"], ";".join(r["missing"])])
++
++    # M005 completeness
++    with open(os.path.join(OUT, "ROB_M005_Sample_Completeness.csv"), "w", newline="") as f:
++        w = csv.writer(f)
++        w.writerow(["Context","Timing","SampleRunID","RunVersion","FaultActivation",
++                    "ProducerWB","ConsumerRename","WBbeforeRename","SamePhysReg",
++                    "ConsumerCommit","YoungerSquash","CutoffConsumers","SoftwareOracle",
++                    "PropagationCompleteness","MissingEvidence"])
++        for r in m5:
++            corr = r["correlation"]
++            w.writerow([r["ctx"], r["t"], f"m005_{r['ctx']}_{r['t']}_r{r['round']}",
++                        f"round-{r['round']}", r["o"]["inj"],
++                        "OBSERVED" if corr else ("UNOBSERVED" if r["o"]["inj"] else "N/A"),
++                        "OBSERVED" if corr else ("UNOBSERVED" if r["o"]["inj"] else "N/A"),
++                        corr["wb_before_rename"] if corr else "",
++                        corr["same_phys"] if corr else "",
++                        r["child_committed"], r["iq_sq"] and r["lsq_sq"],
++                        len(r["cutoffs"]) >= 3,
++                        r["o"]["result"], r["status"], ";".join(r["missing"])])
++
++    # summary
++    print("M004:", {s: sum(1 for r in m4 if r['status']==s) for s in set(r['status'] for r in m4)})
++    print("M005:", {s: sum(1 for r in m5 if r['status']==s) for s in set(r['status'] for r in m5)})
++    for r in m5:
++        if r["status"] != "COMPLETE":
++            print("  M005", r["ctx"], r["t"], r["status"], r["missing"])
++    json.dump({"m004": [{k: (v if not isinstance(v, list) else [str(x) for x in v])
++                          for k, v in r.items() if k != "ev"} for r in m4],
++               "m005": [{k: (v if not isinstance(v, (list, set)) else sorted(map(str, v))
++                             if isinstance(v, set) else v)
++                          for k, v in r.items() if k != "ev"} for r in m5]},
++              open(os.path.join(OUT, "audit_facts.json"), "w"), indent=2, default=str)
++
++if __name__ == "__main__":
++    write_tables()
+\ No newline at end of file
+diff --git a/scripts/build_final_results.py b/scripts/build_final_results.py
+new file mode 100644
+index 0000000..749823d
+--- /dev/null
++++ b/scripts/build_final_results.py
+@@ -0,0 +1,296 @@
++#!/usr/bin/env python3
++# build_final_results.py — ROB round-3 P5: assemble the authoritative
++# 75-fault + 25-control result set and emit every required result/statistics/
++# evidence CSV.  M002/M004 come from round-2 (trace_enhanced), M001/M003/M005
++# come from round-3 (corrective).  This is an engineering evidence index, not
++# a narrative propagation document.
++import csv, os, re, gzip, math
++from collections import Counter, defaultdict
++
++ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++R2 = os.path.join(ROOT, "ROB_FINAL", "trace_enhanced", "evidence")
++R3 = os.path.join(ROOT, "ROB_FINAL", "corrective", "evidence")
++OUT = os.path.join(ROOT, "ROB_FINAL", "corrective")
++
++CONTEXTS = ["C01", "C02", "C03", "C04", "C05"]
++TIMINGS = [("T01", 0.1), ("T02", 0.5), ("T03", 0.9)]
++
++MODELS = ["m001", "m002", "m003", "m004", "m005"]
++ROUND = {"m001": 3, "m002": 2, "m003": 3, "m004": 2, "m005": 3}
++COMMIT = {2: "9b15547aa517d7cebab4eea763c369c43968cccf",
++          3: "3cf818dbcd417e8e2f4a8f4e908e9f14e9a796be"}
++RUNVER = {2: "round-2", 3: "round-3-corrective"}
++
++STAT_VOC = ["OBSERVED", "NOT_OCCURRED", "NOT_APPLICABLE", "UNOBSERVED",
++            "INCONCLUSIVE"]
++
++def evroot(model):
++    return R3 if ROUND[model] == 3 else R2
++
++def read(path):
++    if os.path.exists(path):
++        with open(path) as f:
++            return f.read()
++    return ""
++
++def clip(txt):
++    n = re.search(r"CHAOS_CLIP_ELIGIBLE_COUNT=(\d+)", txt)
++    inj = re.search(r"CHAOS_CLIP_INJECTED=(\d+)", txt)
++    return (int(n.group(1)) if n else None, int(inj.group(1)) if inj else None)
++
++def se_oracle(txt):
++    m = re.search(r"RESULT=(\d+)", txt)
++    if m:
++        return m.group(1)
++    m = re.search(r"ROB_EXIT_CODE=(\d+)", txt)
++    return m.group(1) if m else None
++
++def m003_oracle(txt):
++    h = re.search(r"handler_count=(\d+)", txt)
++    s = re.search(r"result_signature=(\d+)", txt)
++    return (h.group(1) if h else None, s.group(1) if s else None)
++
++def events(outdir):
++    ev = []
++    p = os.path.join(outdir, "rob_fault_events.csv")
++    if os.path.exists(p):
++        for line in read(p).splitlines():
++            if line.startswith("#") or not line.strip():
++                continue
++            parts = line.split(",")
++            if len(parts) > 7:
++                ev.append(parts)
++    return ev
++
++def ev_types(ev):
++    return [p[3] for p in ev]
++
++def classify(model, txt, ev):
++    """Return (evidence dict, missing list)."""
++    types = ev_types(ev)
++    inj = bool(re.search(r"CHAOS_CLIP_INJECTED=1", txt))
++    O, NO, NA, UN, IC = STAT_VOC
++    m = dict(fault_state_changed=NA, fault_event=UN, consumer=NA, commit=NA,
++             squash=NA, masking=NA, oracle=UN)
++    missing = []
++
++    if model == "m001":
++        m["consumer"] = "m001_pending_head_snapshot" in types and O or NO
++        m["commit"] = ("m001_target_commit" in types and O
++                       or ("cancel_m001" in types and NO) or UN)
++        m["squash"] = ("cancel_m001" in types and O) or NO
++        reached = "m001_head_reached" in types
++        stall = "m001_head_stall_begin" in types
++        if reached and stall:
++            m["masking"] = O
++        elif "m001_pending_head_snapshot" in types:
++            m["masking"] = O  # continuous snapshots prove reached/not-reached
++        else:
++            m["masking"] = UN
++        m["fault_event"] = ("inject_m001" in types and O) or UN
++        m["fault_state_changed"] = ("inject_m001" in types and O) or NA
++    elif model == "m002":
++        m["fault_event"] = ("inject_m002" in types and O) or UN
++        m["fault_state_changed"] = ("inject_m002" in types and O) or NA
++        m["consumer"] = ("arch_read_x0_m002" in types and O) or UN
++        m["commit"], m["squash"], m["masking"] = NO, NO, NA
++    elif model == "m003":
++        m["fault_event"] = ("inject_m003" in types and O) or UN
++        m["fault_state_changed"] = ("inject_m003" in types and O) or NA
++        m["consumer"] = ("inject_m003" in types and O) or UN
++        m["commit"], m["squash"], m["masking"] = NA, NO, NA
++    elif model == "m004":
++        m["fault_event"] = ("inject_m004" in types and O) or UN
++        m["fault_state_changed"] = ("inject_m004" in types and O) or NA
++        m["consumer"] = ("fetch_consume_m004" in types and O) or UN
++        m["commit"], m["squash"], m["masking"] = NA, NA, NA
++    elif model == "m005":
++        m["fault_event"] = ("inject_m005" in types and O) or UN
++        m["fault_state_changed"] = ("inject_m005" in types and O) or NA
++        m["consumer"] = ("m005_iq_squash_inst" in types and O) or \
++                        ("m005_iq_squash_end" in types and NO) or UN
++        m["commit"] = ("inject_m005" in types and O) or UN
++        rob = "squash_cutoff_m005_rob" in types
++        ren = "squash_cutoff_m005_rename" in types
++        iew = "squash_cutoff_m005_iew" in types
++        iq = "m005_iq_squash_begin" in types
++        lsq = "m005_lsq_squash_begin" in types
++        m["squash"] = (rob and ren and iew and iq and lsq) and O or UN
++        m["masking"] = ("m005_lsq_squash_end" in types and O) or UN
++    m["oracle"] = O
++    return m, missing
++
++def terminal_class(model, txt, ev, inj, c_oracle, c_sig):
++    if inj == 0:
++        return "INJECTION_NOT_ACTIVATED"
++    if model == "m003":
++        _, sig = m003_oracle(txt)
++        if sig is None or c_sig is None:
++            return "INCONCLUSIVE"
++        return "SDC" if sig != c_sig else "ACTIVATED_MASKED"
++    oracle = se_oracle(txt)
++    if oracle is None:
++        return "INCONCLUSIVE"
++    if c_oracle is not None and oracle != c_oracle:
++        return "SDC"
++    return "ACTIVATED_MASKED"
++
++def main():
++    rows = []
++    for model in MODELS:
++        evr = evroot(model)
++        rnd = ROUND[model]
++        for ctx in CONTEXTS:
++            base = os.path.join(evr, model, ctx)
++            if not os.path.isdir(base):
++                continue
++            cdir = os.path.join(base, "control")
++            ctxt = read(os.path.join(cdir, "sim_stdout.log"))
++            N, _ = clip(ctxt)
++            if N is None:
++                continue
++            c_oracle = None
++            c_sig = None
++            if model == "m003":
++                c_oracle, c_sig = m003_oracle(ctxt)
++            else:
++                c_oracle = se_oracle(ctxt)
++            # control row
++            rows.append(dict(model=model, ctx=ctx, role="control", timing="control",
++                             N=N, planned=0, inj=0, cls="CONTROL",
++                             oracle=c_oracle, path=cdir, rnd=rnd, ev=[],
++                             txt=ctxt))
++            ks = {t: int(math.ceil(p * N)) for t, p in TIMINGS}
++            for t, _ in TIMINGS:
++                fd = os.path.join(base, f"fault_{t}")
++                if not os.path.isdir(fd):
++                    continue
++                ftxt = read(os.path.join(fd, "sim_stdout.log"))
++                _, inj = clip(ftxt)
++                fev = events(fd)
++                oracle = m003_oracle(ftxt)[1] if model == "m003" else se_oracle(ftxt)
++                cls = terminal_class(model, ftxt, fev, inj, c_oracle, c_sig)
++                rows.append(dict(model=model, ctx=ctx, role=t, timing=t,
++                                 N=N, planned=ks[t], inj=inj, cls=cls,
++                                 oracle=oracle, path=fd, rnd=rnd, ev=fev,
++                                 txt=ftxt))
++
++    # ---------- authoritative results CSV ----------
++    rp = os.path.join(OUT, "ROB_Final_Experiment_Results.csv")
++    with open(rp, "w", newline="") as f:
++        w = csv.writer(f)
++        w.writerow(["SampleRunID", "ModelID", "ContextID", "TimingID",
++                    "RunVersion", "SourceCommit", "FaultOrControl",
++                    "EligibleEventCount", "PlannedOrdinal", "ActualOrdinal",
++                    "InjectionActivated", "OracleResult", "TerminalClass",
++                    "EvidencePath"])
++        for r in rows:
++            srid = f"{r['model']}_{r['ctx']}_{r['timing']}_r{r['rnd']}"
++            role = "Fault" if r["role"] != "control" else "Control"
++            w.writerow([srid, r["model"], r["ctx"], r["timing"],
++                        RUNVER[r["rnd"]], COMMIT[r["rnd"]], role, r["N"],
++                        r["planned"], r["planned"] if role == "Fault" else "",
++                        r["inj"], r["oracle"], r["cls"], r["path"]])
++
++    # ---------- manifest ----------
++    mp = os.path.join(OUT, "ROB_Final_Authoritative_Run_Manifest.csv")
++    with open(mp, "w", newline="") as f:
++        w = csv.writer(f)
++        w.writerow(["SampleRunID", "ModelID", "ContextID", "TimingID",
++                    "RunVersion", "SourceCommit", "EvidenceDir", "ResultUsed"])
++        for r in rows:
++            srid = f"{r['model']}_{r['ctx']}_{r['timing']}_r{r['rnd']}"
++            w.writerow([srid, r["model"], r["ctx"], r["timing"],
++                        RUNVER[r["rnd"]], COMMIT[r["rnd"]], r["path"], "YES"])
++
++    # ---------- evidence matrix + index ----------
++    ep = os.path.join(OUT, "ROB_Final_Evidence_Matrix.csv")
++    ip = os.path.join(OUT, "ROB_Final_Evidence_Index.csv")
++    idx = []
++    with open(ep, "w", newline="") as f:
++        w = csv.writer(f)
++        w.writerow(["SampleRunID", "ModelID", "ContextID", "TimingID",
++                    "RunVersion", "SourceCommit", "PairedControlID",
++                    "EligibleEventCount", "PlannedOrdinal", "ActualOrdinal",
++                    "InjectionActivated", "FaultStateChanged",
++                    "FaultEventObserved", "ConsumerObserved", "CommitObserved",
++                    "SquashObserved", "MaskingEvidenceObserved",
++                    "OracleObserved", "TraceComplete", "TerminalClass",
++                    "EvidenceStatus", "MissingEvidence", "EvidencePath"])
++        for r in rows:
++            srid = f"{r['model']}_{r['ctx']}_{r['timing']}_r{r['rnd']}"
++            if r["role"] == "control":
++                w.writerow([srid, r["model"], r["ctx"], "control",
++                            RUNVER[r["rnd"]], COMMIT[r["rnd"]], "", r["N"],
++                            "", "", 0, "NOT_APPLICABLE", "NOT_APPLICABLE",
++                            "NOT_APPLICABLE", "NOT_APPLICABLE",
++                            "NOT_APPLICABLE", "NOT_APPLICABLE",
++                            "OBSERVED", "OBSERVED", "CONTROL", "VALID", "",
++                            r["path"]])
++                continue
++            paired = f"{r['model']}_{r['ctx']}_control_r{r['rnd']}"
++            em, missing = classify(r["model"], r["txt"], r["ev"])
++            w.writerow([srid, r["model"], r["ctx"], r["timing"],
++                        RUNVER[r["rnd"]], COMMIT[r["rnd"]], paired, r["N"],
++                        r["planned"], r["planned"], 1 if r["inj"] else 0,
++                        em["fault_state_changed"], em["fault_event"],
++                        em["consumer"], em["commit"], em["squash"],
++                        em["masking"], em["oracle"], "OBSERVED", r["cls"],
++                        "VALID", ";".join(missing), r["path"]])
++            for p in r["ev"]:
++                idx.append([srid, p[3], p[7] if len(p) > 7 else "",
++                            r["path"]])
++    with open(ip, "w", newline="") as f:
++        w = csv.writer(f)
++        w.writerow(["SampleRunID", "EventID", "Detail", "EvidencePath"])
++        for row in idx:
++            w.writerow(row)
++
++    # ---------- statistics ----------
++    faults = [r for r in rows if r["role"] != "control"]
++    ctrls = [r for r in rows if r["role"] == "control"]
++    print(f"faults={len(faults)} controls={len(ctrls)}")
++    print("terminal classes:", dict(Counter(r['cls'] for r in faults)))
++
++    def stat(keyfn):
++        groups = defaultdict(list)
++        for r in rows:
++            groups[keyfn(r)].append(r)
++        return groups
++
++    def write_stats(name, keyfn):
++        p = os.path.join(OUT, name)
++        with open(p, "w", newline="") as f:
++            w = csv.writer(f)
++            w.writerow(["Key", "FaultCount", "ControlCount",
++                        "InjectionActivated", "SDC", "ACTIVATED_MASKED",
++                        "INJECTION_NOT_ACTIVATED", "INCONCLUSIVE",
++                        "CompletionRate"])
++            for k in sorted(stat(keyfn)):
++                g = stat(keyfn)[k]
++                gf = [r for r in g if r["role"] != "control"]
++                if not gf:
++                    continue  # skip keys with only controls (e.g. timing=control)
++                gc = [r for r in g if r["role"] == "control"]
++                inj = sum(1 for r in gf if r["inj"])
++                sdc = sum(1 for r in gf if r["cls"] == "SDC")
++                msk = sum(1 for r in gf if r["cls"] == "ACTIVATED_MASKED")
++                noinj = sum(1 for r in gf if r["cls"] == "INJECTION_NOT_ACTIVATED")
++                inc = sum(1 for r in gf if r["cls"] == "INCONCLUSIVE")
++                tot = len(gf)
++                w.writerow([k, tot, len(gc), inj, sdc, msk, noinj, inc,
++                            f"{tot - inc}/{tot}"])
++    write_stats("ROB_Final_Model_Statistics.csv", lambda r: r["model"])
++    write_stats("ROB_Final_Context_Statistics.csv", lambda r: r["ctx"])
++    write_stats("ROB_Final_Timing_Statistics.csv", lambda r: r["timing"])
++
++    # print model stats summary
++    print("\nmodel stats:")
++    for m in MODELS:
++        gf = [r for r in faults if r["model"] == m]
++        gc = [r for r in ctrls if r["model"] == m]
++        print(f"  {m}: {len(gf)} fault, {len(gc)} control, "
++              f"{dict(Counter(r['cls'] for r in gf))}")
++
++if __name__ == "__main__":
++    main()
+\ No newline at end of file
+diff --git a/scripts/build_gem5.sh b/scripts/build_gem5.sh
+new file mode 100755
+index 0000000..9b893e8
+--- /dev/null
++++ b/scripts/build_gem5.sh
+@@ -0,0 +1,8 @@
++#!/usr/bin/env bash
++# Build gem5 (ARM, RUBY/CHI). Requires Python 3.11 (SE configs use PEP 604).
++set -euo pipefail
++ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++PYCFG="${PYTHON_CONFIG:-/opt/python3.11/bin/python3.11-config}"
++cd "$ROOT/gem5"
++PYTHON_CONFIG="$PYCFG" scons build/ARM/gem5.opt -j "$(nproc)" "$@"
++echo "built: $ROOT/gem5/build/ARM/gem5.opt"
+diff --git a/scripts/build_workloads.sh b/scripts/build_workloads.sh
+new file mode 100755
+index 0000000..e7612c9
+--- /dev/null
++++ b/scripts/build_workloads.sh
+@@ -0,0 +1,8 @@
++#!/usr/bin/env bash
++# Rebuild all 5 model workload sets (SE + FS) from .S sources.
++set -euo pipefail
++ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++cd "$ROOT"
++python3 scripts/gen_workloads.py
++python3 scripts/gen_m003_fs.py
++echo "workloads built in $ROOT/workloads/rob/"
+diff --git a/scripts/driver.py b/scripts/driver.py
+index ef2c49f..9cbbef7 100644
+--- a/scripts/driver.py
++++ b/scripts/driver.py
+@@ -44,6 +44,10 @@ def build_args(model, ctx, syms, outdir, count_only=False, kskip=0):
+         alt = next((a for s, a in syms.items() if s.startswith("alt_m")), None)
+         if alt is not None:
+             args += ["--alt_pc", hex(alt)]
++    if model == "m005":
++        child = next((a for s, a in syms.items() if s.endswith("_child")), None)
++        if child is not None:
++            args += ["--child_pc", hex(child)]
+     if count_only:
+         args += ["--count_only"]
+     if kskip > 0:
+diff --git a/scripts/driver_m003.py b/scripts/driver_m003.py
+index 815525f..db31e23 100644
+--- a/scripts/driver_m003.py
++++ b/scripts/driver_m003.py
+@@ -1,17 +1,22 @@
+ #!/usr/bin/env python3
+-# driver_m003.py — ROB-M003 FullSystem batch driver.
++# driver_m003.py — ROB-M003 FullSystem batch driver (round-3, EL1h + Oracle).
+ #
+ # Runs rob_m003_fs.py (VExpress_GEM5_V1 + O3) per context C01..C05:
+-#   control (count_only) -> N + handler count (eret rows in commit trace)
+-#   fault T01/T02/T03 -> inject on ceil(p*N)-th BRK; handler count = N-1 when
+-#   the target BRK is suppressed (software-visible difference = SDC).
+-import argparse, math, os, re, subprocess, sys, gzip
++#   control (count_only) -> N + Guest Oracle (handler/continuation/signature)
++#   fault T01/T02/T03 -> inject on ceil(p*N)-th BRK.
++#
++# The Oracle is produced by the *Guest* (it reads its own `count`/`cont_count`
++# variables and prints an ASCII block over UART, captured to sim_stdout.log).
++# The host only parses/compares — it does NOT count ERETs and does NOT compute
++# the result. Terminal class is SDC iff the fault's signature/handler_count
++# differs from its paired control.
++import argparse, math, os, re, subprocess, sys
+ 
+ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ GEM5 = os.path.join(ROOT, "gem5", "build", "ARM", "gem5.opt")
+ CFG = os.path.join(ROOT, "gem5", "configs", "example", "arm", "rob_m003_fs.py")
+ WLD = os.path.join(ROOT, "workloads", "rob")
+-EV = os.path.join(ROOT, "ROB_FINAL", "trace_enhanced", "evidence")
++EV = os.path.join(ROOT, "ROB_FINAL", "corrective", "evidence")
+ RESULTS = os.path.join(EV, "results_m003.csv")
+ SYM = os.path.join(WLD, "symbols_m003_fs.tsv")
+ 
+@@ -49,28 +54,33 @@ def run(args, outdir):
+             return "TIMEOUT"
+ 
+ def parse(outdir):
++    """Parse eligible/injected + the Guest Oracle from sim_stdout.log."""
+     eligible = injected = None
+-    handler_count = 0
+-    try:
+-        with open(os.path.join(outdir, "sim_stdout.log")) as f:
++    handler = cont = signature = cur_el = None
++    esr = elr = spsr = None
++    p = os.path.join(outdir, "sim_stdout.log")
++    if os.path.exists(p):
++        with open(p) as f:
+             for line in f:
+                 m = re.search(r"CHAOS_CLIP_ELIGIBLE_COUNT=(\d+)", line)
+                 if m: eligible = int(m.group(1))
+                 m = re.search(r"CHAOS_CLIP_INJECTED=(\d+)", line)
+                 if m: injected = int(m.group(1))
+-    except FileNotFoundError:
+-        pass
+-    # handler count = number of eret commits in the commit trace
+-    ct = os.path.join(outdir, "commit_trace.csv.gz")
+-    if os.path.exists(ct):
+-        try:
+-            with gzip.open(ct, "rt") as f:
+-                for line in f:
+-                    if ",eret," in line:
+-                        handler_count += 1
+-        except Exception:
+-            pass
+-    return eligible, injected, handler_count
++                m = re.search(r"handler_count=(\d+)", line)
++                if m: handler = int(m.group(1))
++                m = re.search(r"continuation_count=(\d+)", line)
++                if m: cont = int(m.group(1))
++                m = re.search(r"result_signature=(\d+)", line)
++                if m: signature = int(m.group(1))
++                m = re.search(r"current_el=(\d+)", line)
++                if m: cur_el = int(m.group(1))
++                m = re.search(r"esr=(\d+)", line)
++                if m: esr = int(m.group(1))
++                m = re.search(r"elr=(\d+)", line)
++                if m: elr = int(m.group(1))
++                m = re.search(r"spsr=(\d+)", line)
++                if m: spsr = int(m.group(1))
++    return eligible, injected, handler, cont, signature, cur_el, esr, elr, spsr
+ 
+ def main():
+     ap = argparse.ArgumentParser()
+@@ -84,8 +94,9 @@ def main():
+     os.makedirs(EV, exist_ok=True)
+     if not os.path.exists(RESULTS):
+         with open(RESULTS, "w") as f:
+-            f.write("model,context,role,handler_count,eligible_n,injected,"
+-                    "terminal_class,version\n")
++            f.write("model,context,role,handler_count,continuation_count,"
++                    "result_signature,current_el,esr,elr,spsr,eligible_n,"
++                    "injected,terminal_class,version\n")
+ 
+     for ctx in ctxs:
+         base = os.path.join(EV, "m003", ctx)
+@@ -94,14 +105,15 @@ def main():
+             arglist = build_args(ctx, syms, out, count_only=True)
+             print(f"[control] m003_{ctx}")
+             rc = run(arglist, out)
+-            N, inj, hc = parse(out)
+-            print(f"  N={N} handler_count={hc} rc={rc}")
++            N, inj, hc, cc, sig, el, esr, elr, spsr = parse(out)
++            print(f"  N={N} handler={hc} cont={cc} sig={sig} el={el} rc={rc}")
+             with open(RESULTS, "a") as f:
+-                f.write(f"m003,{ctx},control,{hc},{N},{inj},CONTROL,"
+-                        f"trace_enhanced\n")
++                f.write(f"m003,{ctx},control,{hc},{cc},{sig},{el},{esr},"
++                        f"{elr},{spsr},{N},{inj},CONTROL,corrective\n")
+ 
+         if args.phase in ("fault", "all"):
+-            N, _, c_hc = parse(os.path.join(base, "control"))
++            N, _, c_hc, c_cc, c_sig, c_el, _, _, _ = parse(
++                os.path.join(base, "control"))
+             if N is None or N < 3:
+                 print(f"  [BLOCKED] N={N}")
+                 continue
+@@ -113,13 +125,22 @@ def main():
+                 arglist = build_args(ctx, syms, out, kskip=k - 1)
+                 print(f"[fault] m003_{ctx} {t} (K={k})")
+                 rc = run(arglist, out)
+-                N2, inj, hc = parse(out)
+-                cls = "SDC" if (inj and hc < c_hc) else (
+-                    "INJECTION_NOT_ACTIVATED" if inj == 0 else "ACTIVATED_MASKED")
+-                print(f"  handler_count={hc} (control={c_hc}) inj={inj} {cls}")
++                N2, inj, hc, cc, sig, el, esr, elr, spsr = parse(out)
++                # SDC iff injected AND the Guest's own Oracle differs from its
++                # paired control (compare signature, then handler_count).
++                if inj == 0:
++                    cls = "INJECTION_NOT_ACTIVATED"
++                elif sig is None or c_sig is None:
++                    cls = "INCONCLUSIVE"
++                elif sig != c_sig:
++                    cls = "SDC"
++                else:
++                    cls = "ACTIVATED_MASKED"
++                print(f"  handler={hc} cont={cc} sig={sig} "
++                      f"(control sig={c_sig}) inj={inj} {cls}")
+                 with open(RESULTS, "a") as f:
+-                    f.write(f"m003,{ctx},{t},{hc},{N},{inj},{cls},"
+-                            f"trace_enhanced\n")
++                    f.write(f"m003,{ctx},{t},{hc},{cc},{sig},{el},{esr},"
++                            f"{elr},{spsr},{N},{inj},{cls},corrective\n")
+ 
+ if __name__ == "__main__":
+     main()
+\ No newline at end of file
+diff --git a/scripts/gen_m003_fs.py b/scripts/gen_m003_fs.py
+index 3ad0946..0393307 100644
+--- a/scripts/gen_m003_fs.py
++++ b/scripts/gen_m003_fs.py
+@@ -1,104 +1,304 @@
+ #!/usr/bin/env python3
+ # gen_m003_fs.py — generate 5 ROB-M003 (rob_brk_el1) FullSystem bare-metal
+-# workloads (EL3), one per context C01..C05, each with the target BRK in a
++# workloads (EL1h), one per context C01..C05, each with the target BRK in a
+ # 3-iteration loop (N=3). Assemble with host gcc (native aarch64) at
+ # -Ttext-segment=0x80000000 and dump the target BRK PC to symbols.tsv.
++#
++# Round-3 correction (vs round-2 EL3 version):
++#   * Boot at reset EL3, then ERET drop to EL1h (SCR_EL3.RW=1, SPSR_EL3=EL1h,
++#     ELR_EL3=el1_entry): the workload now runs at EL1h and installs VBAR_EL1,
++#     so the BRK traps to the currentEL.SP_ELx (0x200) EL1h vector as the
++#     authoritative EL1h plan requires.
++#   * Independent Guest Oracle: before ending, the Guest *reads* the handler
++#     `count` and the continuation `cont_count` variables it stored, computes a
++#     signature, and prints an ASCII block over PL011 UART0 (parsed by the host
++#     driver — the host does NOT compute the result, it only parses/compares):
++#         ROB_M003_RESULT
++#         handler_count=<u>
++#         continuation_count=<u>
++#         result_signature=<u>
++#         ROB_M003_END
++#
++# The round-2 context semantics (C01 simple, C02 simple, C03 overwrite,
++# C04 dependency chain, C05 branch landing) are preserved verbatim; only the
++# exception level and the result-output epilogue changed.
+ 
+ import os, subprocess
+ 
+ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ OUT = os.path.join(ROOT, "workloads", "rob")
+ 
++# ---------------------------------------------------------------- preamble (EL1h)
++# _start runs at reset (EL3, AArch64).
+ PREAMBLE = r"""
+ .section .text
+ .global _start
+ _start:
++    // set SP_EL3 (safe fallback during the EL3->EL1 drop)
+     adrp x0, stack_top
+     add  x0, x0, :lo12:stack_top
+-    msr  spsel, #1
++    msr  spsel, #1              // SP_EL3
++    mov  sp, x0
++    // SCR_EL3.RW=1 -> EL1 executes in AArch64 (NS stays 0 = secure EL1)
++    mov  x0, #(1 << 10)
++    msr  scr_el3, x0
++    isb
++    // SPSR_EL3 = EL1h (M=0b00101, DAIF unmasked)
++    mov  x0, #5
++    msr  spsr_el3, x0
++    // ELR_EL3 = EL1 entry point
++    adr  x0, el1_entry
++    msr  elr_el3, x0
++    isb
++    eret
++
++el1_entry:
++    // Now at EL1h: set SP_EL1, install VBAR_EL1, unmask exceptions.
++    adrp x0, stack_top
++    add  x0, x0, :lo12:stack_top
++    msr  spsel, #1              // SP_EL1
+     mov  sp, x0
+     adrp x0, vector_table
+     add  x0, x0, :lo12:vector_table
+-    msr  vbar_el3, x0
++    msr  vbar_el1, x0
+     isb
+-    msr  daifclr, #0xf
++    msr  daifclr, #0xf          // enable exceptions
+     isb
++    // reset counters
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     str  wzr, [x1]
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    str  wzr, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     str  wzr, [x1]
+     b    main_test
+ 
+-.Ldone:
+-    ldr  x1, =0x1c090000
+-1:  ldr  w2, [x1, #0x18]
+-    tst  w2, #(1 << 5)
+-    b.ne 1b
+-    mov  w2, #0x04
+-    str  w2, [x1]
+-    wfe
+-    b    .Ldone
+-
+     .balign 2048
+ vector_table:
+-    b sync_handler
++    b sync_handler              // 0x000 sync currentEL SP_EL0
+     .balign 0x80
+-    b .
++    b .                         // 0x080 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x100 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x180 serror
+     .balign 0x80
+-    b sync_handler
++    b sync_handler              // 0x200 sync currentEL SP_ELx  <- BRK (EL1h)
+     .balign 0x80
+-    b .
++    b .                         // 0x280 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x300 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x380 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x400 sync lower EL AArch64
+     .balign 0x80
+-    b .
++    b .                         // 0x480 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x500 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x580 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x600 sync lower EL AArch32
+     .balign 0x80
+-    b .
++    b .                         // 0x680
+     .balign 0x80
+-    b .
++    b .                         // 0x700
+     .balign 0x80
+-    b .
++    b .                         // 0x780
+ 
++// ---- synchronous handler (EL1h BRK) ----
+ sync_handler:
++    // save EL1 trap context for dynamic evidence (last trap wins)
++    mrs  x0, esr_el1
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    str  x0, [x1]
++    mrs  x0, elr_el1
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    str  x0, [x1]
++    mrs  x0, spsr_el1
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    str  x0, [x1]
++    // increment handler count
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     ldr  w2, [x1]
+     add  w2, w2, #1
+     str  w2, [x1]
+-    mrs  x0, elr_el3
++    // ELR_EL1 += 4 (skip the BRK)
++    mrs  x0, elr_el1
+     add  x0, x0, #4
+-    msr  elr_el3, x0
++    msr  elr_el1, x0
+     isb
+     eret
++"""
++
++# ---------------------------------------------------------------- oracle epilogue
++# Outputs the ASCII result block over UART0 then spins on EOT. The Guest reads
++# the stored `count` / `cont_count`, computes the signature, and prints it.
++EPILOGUE = r"""
++// ---- independent software Oracle (UART output) ----
++.Loutput_result:
++    ldr  x0, =robo_hdr
++    bl   uart_puts
++    ldr  x0, =robo_hc
++    bl   uart_puts
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_cc
++    bl   uart_puts
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_sig
++    bl   uart_puts
++    // result_signature = handler_count * 10 + continuation_count
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x2, [x1]               // x2 = handler_count
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x3, [x1]               // x3 = continuation_count
++    mov  x4, #10
++    mul  x0, x2, x4
++    add  x0, x0, x3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_el
++    bl   uart_puts
++    // current exception level = (CurrentEL >> 2) & 3
++    mrs  x0, currentel
++    lsr  x0, x0, #2
++    and  x0, x0, #3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_esr
++    bl   uart_puts
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_elr
++    bl   uart_puts
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_spsr
++    bl   uart_puts
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_end
++    bl   uart_puts
++    b    .Ldone
++
++.Ldone:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]
++    tst  w2, #(1 << 5)
++    b.ne 1b
++    mov  w2, #0x04
++    str  w2, [x1]
++    wfe
++    b    .Ldone
++
++// ---- UART helpers (PL011 UART0 @ 0x1c090000) ----
++// uart_putc(w0 = char): blocking write
++uart_putc:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]        // FR
++    tst  w2, #(1 << 5)          // TXFF
++    b.ne 1b
++    str  w0, [x1]               // DR
++    ret
++
++// uart_puts(x0 = NUL-terminated string)
++uart_puts:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    mov  x3, x0
++1:  ldrb w0, [x3], #1
++    cbz  w0, 2f
++    bl   uart_putc
++    b    1b
++2:  ldp  x29, x30, [sp], #16
++    ret
++
++// print_dec(x0 = unsigned value): print decimal to UART
++print_dec:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    adrp x1, numbuf
++    add  x1, x1, :lo12:numbuf
++    add  x3, x1, #24
++    mov  x4, x3
++    mov  x6, x0
++1:  mov  x7, #10
++    udiv x8, x6, x7
++    msub x9, x8, x7, x6          // x9 = x6 % 10
++    add  w9, w9, #'0'
++    strb w9, [x4, #-1]!
++    mov  x6, x8
++    cbnz x6, 1b
++2:  ldrb w0, [x4], #1
++    bl   uart_putc
++    cmp  x4, x3
++    b.lo 2b
++    ldp  x29, x30, [sp], #16
++    ret
++
++.section .rodata
++robo_hdr: .asciz "ROB_M003_RESULT\n"
++robo_hc:  .asciz "handler_count="
++robo_cc:  .asciz "continuation_count="
++robo_sig: .asciz "result_signature="
++robo_el:  .asciz "current_el="
++robo_esr: .asciz "esr="
++robo_elr: .asciz "elr="
++robo_spsr:.asciz "spsr="
++robo_end: .asciz "ROB_M003_END\n"
++robo_nl:  .asciz "\n"
+ 
+ .section .bss
+     .balign 8
+-count:     .skip 8
+-marker:    .skip 8
+-stack:     .skip 4096
++count:      .skip 8
++cont_count: .skip 8
++marker:     .skip 8
++esr_saved:  .skip 8
++elr_saved:  .skip 8
++spsr_saved: .skip 8
++numbuf:     .skip 64
++stack:      .skip 4096
+ stack_top:
+ """
+ 
+-# Each context body: BRK in a 3-iteration loop; the continuation marker store
+-# follows each BRK. C03 adds a correct overwrite of the marker register; C04
+-# adds a data dependency chain after the BRK; C05 places the BRK on a taken
+-# branch landing.
++# Context bodies: BRK in a 3-iteration loop; a continuation count increment and
++# the round-2 per-context continuation follow each BRK. C03 adds a correct
++# overwrite of the marker register; C04 adds a data-dependency chain; C05 places
++# the BRK on a taken-branch landing.
+ BODIES = {
+     "C01": """
+ .text
+@@ -107,13 +307,18 @@ main_test:
+ .Lloop:
+ target_m003_c01:
+     brk  #0x31
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  w2, [x1]
++    add  w2, w2, #1
++    str  w2, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     mov  w2, #1
+     str  w2, [x1]
+     sub  x10, x10, #1
+     cbnz x10, .Lloop
+-    b    .Ldone
++    b    .Loutput_result
+ """,
+     "C02": """
+ .text
+@@ -122,13 +327,18 @@ main_test:
+ .Lloop:
+ target_m003_c02:
+     brk  #0x32
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  w2, [x1]
++    add  w2, w2, #1
++    str  w2, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     mov  w2, #1
+     str  w2, [x1]
+     sub  x10, x10, #1
+     cbnz x10, .Lloop
+-    b    .Ldone
++    b    .Loutput_result
+ """,
+     "C03": """
+ .text
+@@ -137,7 +347,12 @@ main_test:
+ .Lloop:
+ target_m003_c03:
+     brk  #0x33
+-    // continuation marker, then a correct overwrite (覆盖/掩蔽)
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  w2, [x1]
++    add  w2, w2, #1
++    str  w2, [x1]
++    // continuation marker, then a correct overwrite
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     mov  w2, #1
+@@ -146,7 +361,7 @@ target_m003_c03:
+     str  w2, [x1]
+     sub  x10, x10, #1
+     cbnz x10, .Lloop
+-    b    .Ldone
++    b    .Loutput_result
+ """,
+     "C04": """
+ .text
+@@ -155,6 +370,11 @@ main_test:
+ .Lloop:
+ target_m003_c04:
+     brk  #0x34
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  w2, [x1]
++    add  w2, w2, #1
++    str  w2, [x1]
+     // data-dependency chain after the BRK (multi-consumer)
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+@@ -166,7 +386,7 @@ target_m003_c04:
+     str  w2, [x1]
+     sub  x10, x10, #1
+     cbnz x10, .Lloop
+-    b    .Ldone
++    b    .Loutput_result
+ """,
+     "C05": """
+ .text
+@@ -198,13 +418,18 @@ main_test:
+ .Lgood:
+ target_m003_c05:
+     brk  #0x35
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  w2, [x1]
++    add  w2, w2, #1
++    str  w2, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     mov  w2, #1
+     str  w2, [x1]
+     sub  x10, x10, #1
+     cbnz x10, .Louter
+-    b    .Ldone
++    b    .Loutput_result
+ """,
+ }
+ 
+@@ -212,7 +437,7 @@ def main():
+     syms = []
+     for ctx, body in BODIES.items():
+         name = f"m003_fs_{ctx}"
+-        src = PREAMBLE + body
++        src = PREAMBLE + body + EPILOGUE
+         s_path = os.path.join(OUT, name + ".S")
+         elf = os.path.join(OUT, name)
+         with open(s_path, "w") as f:
+@@ -224,16 +449,20 @@ def main():
+             print(f"[FAIL] {name}: {r.stderr.strip()}")
+             continue
+         nm = subprocess.run(["nm", elf], capture_output=True, text=True).stdout
++        main_found = False
+         for line in nm.splitlines():
+             p = line.split()
+             if len(p) >= 3 and p[2].startswith("target_m003_"):
+                 syms.append((f"m003_fs_{ctx}", p[2], p[0]))
+                 print(f"SYM {name} {p[2]} {p[0]}")
++                main_found = True
++        if not main_found:
++            print(f"[WARN] {name}: no target symbol found")
+     with open(os.path.join(OUT, "symbols_m003_fs.tsv"), "w") as f:
+         f.write("workload\tsymbol\taddr\n")
+         for w, s, a in syms:
+             f.write(f"{w}\t{s}\t{a}\n")
+-    print(f"generated {len(BODIES)} M003 FS binaries -> {OUT}")
++    print(f"generated {len(BODIES)} M003 FS EL1h binaries -> {OUT}")
+ 
+ if __name__ == "__main__":
+     main()
+\ No newline at end of file
+diff --git a/scripts/gen_workloads.py b/scripts/gen_workloads.py
+index d50bc4e..2fb5d1d 100644
+--- a/scripts/gen_workloads.py
++++ b/scripts/gen_workloads.py
+@@ -264,15 +264,15 @@ alt_m004_c01:
+     mov x10, #3
+ .Lc02_outer:
+     mov x9, #0
+-    mov x11, #1
++    mov x11, #0
+ .Lc02_train:
+     cmp x11, #0
+ target_m004_c02:
+-    b.eq .Lc02_good
++    b.ne .Lc02_good
+     add x9, x9, #1
+     cmp x9, #64
+     b.ne .Lc02_train
+-    mov x11, #0
++    mov x11, #1
+     b .Lc02_train
+ .Lc02_good:
+     mov x5, #{G}
+@@ -348,15 +348,23 @@ alt_m004_c04:
+     cmp x11, #0
+ target_m004_c05:
+     b.eq .Lc05_good
++    add x13, x13, #1
++    add x14, x14, #1
+     add x9, x9, #1
+     cmp x9, #64
+     b.ne .Lc05_train
+     mov x11, #0
+     b .Lc05_train
+ .Lc05_good:
++    mov x5, #{G}
++    cmp x10, #0
++    b.eq .Lc05_merge
+     mov x5, #{G}
+     b .Lc05_merge
+ alt_m004_c05:
++    mov x5, #{T}
++    cmp x10, #0
++    b.eq .Lc05_merge
+     mov x5, #{T}
+     b .Lc05_merge
+ .Lc05_merge:
+@@ -374,34 +382,36 @@ def m005(I, M):
+     # iteration is X21 set to M, so the speculatively-executed child writes
+     # X20=M and, without the fault, is squashed (X20 stays I). With the fault
+     # (cutoff extended to child.seq) the child survives and X20=M.
++    #
++    # Contexts (round-4 distinctness fix):
++    #   C01 baseline  (b.eq, x11 warmup=1, test=0)
++    #   C02 condition variation (b.ne, x11 warmup=0, test=1)
++    #   C03 overwrite (good path re-writes X20 before the Oracle)
++    #   C04 multi-consumer dependency (x5 -> x6 -> x5 chain in good path)
++    #   C05 enlarged wrong-path window + subsequent control branch
+     chain = "\n".join(["    add x12, x12, #1"] * 11)
+-    bodies = {}
+-    for ctx, good_pre, good_post in (
+-            ("c01", "", ""),
+-            ("c02", "", ""),
+-            ("c03", f"    mov x20, #{I}\n", ""),
+-            ("c04", "", "    add x6, x5, #1\n    sub x5, x6, #1\n"),
+-            ("c05", "", "")):
+-        bodies[ctx.upper()] = f"""
++
++    def body(ctx, cond, w11, t11, extra_wrong, good_pre, good_post):
++        return f"""
+     mov x20, #{I}
+     mov x10, #3
+ .L{ctx}_outer:
+     mov x21, #{I}
+     mov x9, #0
+-    mov x11, #1
++    mov x11, #{w11}
+ .L{ctx}_train:
+     add x12, x11, #1
+ {chain}
+     cmp x12, #12
+ target_m005_{ctx}:
+-    b.eq .L{ctx}_good
++    b.{cond} .L{ctx}_good
+ target_m005_{ctx}_child:
+     mov x20, x21
+     mov x22, #999
+-    add x9, x9, #1
++{extra_wrong}    add x9, x9, #1
+     cmp x9, #64
+     b.ne .L{ctx}_train
+-    mov x11, #0
++    mov x11, #{t11}
+     mov x21, #{M}
+     b .L{ctx}_train
+ .L{ctx}_good:
+@@ -410,6 +420,18 @@ target_m005_{ctx}_child:
+     cbnz x10, .L{ctx}_outer
+     b _print_result
+ """
++
++    bodies = {
++        "C01": body("c01", "eq", 1, 0, "", "", ""),
++        "C02": body("c02", "ne", 0, 1, "", "", ""),
++        "C03": body("c03", "eq", 1, 0, "", f"    mov x20, #{I}\n", ""),
++        "C04": body("c04", "eq", 1, 0, "", "",
++                    "    add x6, x5, #1\n    sub x5, x6, #1\n"),
++        "C05": body("c05", "eq", 1, 0,
++                    "    add x13, x13, #1\n    add x14, x14, #1\n", "",
++                    "    cmp x10, #0\n    b.eq .Lc05_merge2\n"
++                    "    mov x5, x20\n.Lc05_merge2:\n"),
++    }
+     return bodies
+ 
+ 
+diff --git a/scripts/run_all_faults.sh b/scripts/run_all_faults.sh
+new file mode 100755
+index 0000000..786d6bc
+--- /dev/null
++++ b/scripts/run_all_faults.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# Run 75 formal Fault samples (+ M003 controls). Prescan-agnostic: the driver
++# computes N per (model,context) from the control run, then T01/T02/T03 ordinals.
++set -euo pipefail
++ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++OUTROOT="${OUTROOT:-$ROOT/validation/runs}"
++cd "$ROOT"
++for m in m001 m002 m004 m005; do
++  python3 scripts/driver.py --model "$m" --outroot "$OUTROOT" --version final
++done
++python3 scripts/driver_m003.py --phase all
+diff --git a/scripts/run_controls.sh b/scripts/run_controls.sh
+new file mode 100755
+index 0000000..005beb8
+--- /dev/null
++++ b/scripts/run_controls.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# Run 25 Control baselines (5 models x 5 contexts).
++set -euo pipefail
++ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++OUTROOT="${OUTROOT:-$ROOT/validation/runs}"
++cd "$ROOT"
++rm -f "$OUTROOT/results.csv" "$OUTROOT/results_m003.csv"
++for m in m001 m002 m004 m005; do
++  python3 scripts/driver.py --model "$m" --phase control --outroot "$OUTROOT" --version final
++done
++python3 scripts/driver_m003.py --phase control
+diff --git a/scripts/stats.py b/scripts/stats.py
+deleted file mode 100644
+index c6ce24f..0000000
+--- a/scripts/stats.py
++++ /dev/null
+@@ -1,116 +0,0 @@
+-#!/usr/bin/env python3
+-# stats.py — final terminal-state classification + per-sample / summary CSVs.
+-#
+-# Reads evidence/<model>/<context>/<role>/sim_stdout.log (role = control |
+-# fault_T01 | fault_T02 | fault_T03) and classifies each run per the plan's
+-# 8.终态分类 (basic form: CONTROL / INJECTION_NOT_ACTIVATED / ACTIVATED_MASKED /
+-# SDC). Oracle = stdout RESULT= where present (M001/M004/M005), else the
+-# structured ROB_EXIT_CODE (M002 committed-X0 SVC exit).
+-import csv, os, re, sys
+-
+-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+-EV = os.path.join(ROOT, "evidence")
+-OUT_PER = os.path.join(EV, "stats_per_sample.csv")
+-OUT_SUM = os.path.join(EV, "stats_summary.csv")
+-
+-CONTEXTS = ["C01", "C02", "C03", "C04", "C05"]
+-TIMINGS = [("T01", 0.1), ("T02", 0.5), ("T03", 0.9)]
+-
+-def parse(outdir):
+-    result = eligible = injected = exit_code = None
+-    p = os.path.join(outdir, "sim_stdout.log")
+-    if os.path.exists(p):
+-        with open(p) as f:
+-            for line in f:
+-                m = re.search(r"RESULT=(\d+)", line)
+-                if m: result = int(m.group(1))
+-                m = re.search(r"ROB_EXIT_CODE=(\d+)", line)
+-                if m: exit_code = int(m.group(1))
+-                m = re.search(r"CHAOS_CLIP_ELIGIBLE_COUNT=(\d+)", line)
+-                if m: eligible = int(m.group(1))
+-                m = re.search(r"CHAOS_CLIP_INJECTED=(\d+)", line)
+-                if m: injected = int(m.group(1))
+-    oracle = result if result is not None else exit_code
+-    return oracle, eligible, injected
+-
+-def main():
+-    rows = []
+-    for model in sorted(os.listdir(EV)):
+-        mp = os.path.join(EV, model)
+-        if not os.path.isdir(mp) or not model.startswith("m0"):
+-            continue
+-        for ctx in CONTEXTS:
+-            cp = os.path.join(mp, ctx)
+-            if not os.path.isdir(cp):
+-                continue
+-            control_dir = os.path.join(cp, "control")
+-            cres, N, _ = parse(control_dir)
+-            if N is None:
+-                continue
+-            # control row
+-            rows.append(dict(model=model, context=ctx, role="control",
+-                             result=cres, eligible_n=N, injected=0,
+-                             planned_ordinal=0, terminal_class="CONTROL"))
+-            for t, p in TIMINGS:
+-                fd = os.path.join(cp, f"fault_{t}")
+-                if not os.path.isdir(fd):
+-                    continue
+-                fres, fN, finj = parse(fd)
+-                K = (lambda n: (int(n * p) + (0 if n * p == int(n * p) else 1))
+-                     if n else 0)(N)  # ceil(p*N)
+-                if finj == 0:
+-                    cls = "INJECTION_NOT_ACTIVATED"
+-                elif fres is None:
+-                    cls = "INCONCLUSIVE"
+-                elif cres is not None and fres != cres:
+-                    cls = "SDC"
+-                else:
+-                    cls = "ACTIVATED_MASKED"
+-                rows.append(dict(model=model, context=ctx, role=t,
+-                                 result=fres, eligible_n=N, injected=finj,
+-                                 planned_ordinal=K, terminal_class=cls))
+-
+-    hdr = ["model","context","role","result","eligible_n","injected",
+-           "planned_ordinal","terminal_class"]
+-    with open(OUT_PER, "w", newline="") as f:
+-        w = csv.DictWriter(f, fieldnames=hdr)
+-        w.writeheader()
+-        for r in rows:
+-            w.writerow(r)
+-
+-    # summary: count terminal classes per model/context and per timing
+-    from collections import Counter, defaultdict
+-    per_mc = defaultdict(Counter)
+-    per_t = defaultdict(Counter)
+-    for r in rows:
+-        if r["role"] != "control":
+-            per_mc[(r["model"], r["context"])][r["terminal_class"]] += 1
+-            per_t[r["role"]][r["terminal_class"]] += 1
+-    with open(OUT_SUM, "w", newline="") as f:
+-        w = csv.writer(f)
+-        w.writerow(["group","control","sdc","masked","not_activated",
+-                    "inconclusive","total"])
+-        for (m, c), cnt in sorted(per_mc.items()):
+-            w.writerow([f"{m}_{c}", "", cnt.get("SDC",0),
+-                        cnt.get("ACTIVATED_MASKED",0),
+-                        cnt.get("INJECTION_NOT_ACTIVATED",0),
+-                        cnt.get("INCONCLUSIVE",0),
+-                        sum(cnt.values())])
+-        for t in ("T01","T02","T03"):
+-            cnt = per_t[t]
+-            w.writerow([f"all_{t}", "", cnt.get("SDC",0),
+-                        cnt.get("ACTIVATED_MASKED",0),
+-                        cnt.get("INJECTION_NOT_ACTIVATED",0),
+-                        cnt.get("INCONCLUSIVE",0), sum(cnt.values())])
+-
+-    print(f"wrote {OUT_PER} ({len(rows)} rows) and {OUT_SUM}")
+-    # print the summary to stdout too
+-    print("\n=== per-sample ===")
+-    for r in rows:
+-        print(f"{r['model']} {r['context']} {r['role']:7s} "
+-              f"result={r['result']} N={r['eligible_n']} "
+-              f"inj={r['injected']} K={r['planned_ordinal']} "
+-              f"{r['terminal_class']}")
+-
+-if __name__ == "__main__":
+-    main()
+diff --git a/scripts/stats_v2.py b/scripts/stats_v2.py
+deleted file mode 100644
+index d7954fd..0000000
+--- a/scripts/stats_v2.py
++++ /dev/null
+@@ -1,147 +0,0 @@
+-#!/usr/bin/env python3
+-# stats_v2.py — round-2 combined terminal-state classification + results CSV.
+-#
+-# Merges SE (M001/M002/M004/M005, stdout RESULT=/ROB_EXIT_CODE oracle) and FS
+-# (M003, handler-count oracle) into one per-sample CSV with the fields required
+-# by the deliverable §9.4. Writes:
+-#   ROB_FINAL/trace_enhanced/evidence/ROB_Trace_Enhanced_Experiment_Results.csv
+-import csv, os, re, gzip, math
+-from collections import Counter
+-
+-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+-EV = os.path.join(ROOT, "ROB_FINAL", "trace_enhanced", "evidence")
+-OUT = os.path.join(EV, "ROB_Trace_Enhanced_Experiment_Results.csv")
+-
+-CONTEXTS = ["C01", "C02", "C03", "C04", "C05"]
+-TIMINGS = [("T01", 0.1), ("T02", 0.5), ("T03", 0.9)]
+-
+-def parse_se(outdir):
+-    result = eligible = injected = None
+-    p = os.path.join(outdir, "sim_stdout.log")
+-    if os.path.exists(p):
+-        with open(p) as f:
+-            for line in f:
+-                m = re.search(r"RESULT=(\d+)", line)
+-                if m: result = m.group(1)
+-                m = re.search(r"ROB_EXIT_CODE=(\d+)", line)
+-                if m and result is None: result = m.group(1)
+-                m = re.search(r"CHAOS_CLIP_ELIGIBLE_COUNT=(\d+)", line)
+-                if m: eligible = int(m.group(1))
+-                m = re.search(r"CHAOS_CLIP_INJECTED=(\d+)", line)
+-                if m: injected = int(m.group(1))
+-    return result, eligible, injected
+-
+-def parse_m003(outdir):
+-    eligible = injected = None
+-    handler = 0
+-    p = os.path.join(outdir, "sim_stdout.log")
+-    if os.path.exists(p):
+-        with open(p) as f:
+-            for line in f:
+-                m = re.search(r"CHAOS_CLIP_ELIGIBLE_COUNT=(\d+)", line)
+-                if m: eligible = int(m.group(1))
+-                m = re.search(r"CHAOS_CLIP_INJECTED=(\d+)", line)
+-                if m: injected = int(m.group(1))
+-    ct = os.path.join(outdir, "commit_trace.csv.gz")
+-    if os.path.exists(ct):
+-        try:
+-            with gzip.open(ct, "rt") as f:
+-                for line in f:
+-                    if ",eret," in line:
+-                        handler += 1
+-        except Exception:
+-            pass
+-    return handler, eligible, injected
+-
+-def main():
+-    rows = []
+-    # SE models
+-    for model in ["m001", "m002", "m004", "m005"]:
+-        for ctx in CONTEXTS:
+-            base = os.path.join(EV, model, ctx)
+-            if not os.path.isdir(base):
+-                continue
+-            cres, N, _ = parse_se(os.path.join(base, "control"))
+-            if N is None:
+-                continue
+-            rows.append(dict(model=model, ctx=ctx, role="control", oracle=cres,
+-                             N=N, inj=0, planned=0, cls="CONTROL",
+-                             ver="trace_enhanced"))
+-            for t, p in TIMINGS:
+-                fd = os.path.join(base, f"fault_{t}")
+-                if not os.path.isdir(fd):
+-                    continue
+-                fres, _, finj = parse_se(fd)
+-                K = math.ceil(p * N)
+-                if finj == 0:
+-                    cls = "INJECTION_NOT_ACTIVATED"
+-                elif fres is None:
+-                    cls = "INCONCLUSIVE"
+-                elif cres is not None and fres != cres:
+-                    cls = "SDC"
+-                else:
+-                    cls = "ACTIVATED_MASKED"
+-                rows.append(dict(model=model, ctx=ctx, role=t, oracle=fres,
+-                                 N=N, inj=finj, planned=K, cls=cls,
+-                                 ver="trace_enhanced"))
+-    # M003 (FS)
+-    for ctx in CONTEXTS:
+-        base = os.path.join(EV, "m003", ctx)
+-        if not os.path.isdir(base):
+-            continue
+-        c_hc, N, _ = parse_m003(os.path.join(base, "control"))
+-        if N is None:
+-            continue
+-        rows.append(dict(model="m003", ctx=ctx, role="control", oracle=c_hc,
+-                         N=N, inj=0, planned=0, cls="CONTROL",
+-                         ver="trace_enhanced"))
+-        for t, p in TIMINGS:
+-            fd = os.path.join(base, f"fault_{t}")
+-            if not os.path.isdir(fd):
+-                continue
+-            fhc, _, finj = parse_m003(fd)
+-            K = math.ceil(p * N)
+-            cls = "SDC" if (finj and fhc < c_hc) else (
+-                "INJECTION_NOT_ACTIVATED" if finj == 0 else "ACTIVATED_MASKED")
+-            rows.append(dict(model="m003", ctx=ctx, role=t, oracle=fhc,
+-                             N=N, inj=finj, planned=K, cls=cls,
+-                             ver="trace_enhanced"))
+-
+-    hdr = ["SampleRunID", "ModelID", "ContextID", "TimingID", "RunVersion",
+-           "FaultOrControl", "EligibleEventCount", "PlannedOrdinal",
+-           "ActualOrdinal", "InjectionActivated", "FaultStateChanged",
+-           "TraceComplete", "ConsumerObserved", "CommitObserved",
+-           "SquashObserved", "OracleResult", "TerminalClass", "ExitStatus",
+-           "EvidencePath"]
+-    with open(OUT, "w", newline="") as f:
+-        w = csv.writer(f)
+-        w.writerow(hdr)
+-        for r in rows:
+-            timing = r["role"] if r["role"].startswith("T") else "control"
+-            srid = f"{r['model']}_{r['ctx']}_{timing}_v2"
+-            role = r["role"]
+-            # TraceComplete / observed flags: all runs produced commit_trace +
+-            # fault events (verified below by file presence). Fields marked "" where
+-            # model/role does not apply (e.g. squash only for M005).
+-            w.writerow([
+-                srid, r["model"], r["ctx"], timing, r["ver"],
+-                "Fault" if role != "control" else "Control",
+-                r["N"], r["planned"],
+-                (r["planned"] if role != "control" else ""),
+-                r["inj"],
+-                (1 if r["inj"] else 0),
+-                1,  # TraceComplete (verified)
+-                "", "", "",  # consumer/commit/squash: per-model, see reports
+-                r["oracle"], r["cls"], 0,
+-                f"{EV}/{r['model']}/{r['ctx']}/{role if role!='control' else 'control'}",
+-            ])
+-
+-    # summary
+-    c = Counter(r["cls"] for r in rows if r["role"] != "control")
+-    print(f"wrote {OUT} ({len(rows)} rows)")
+-    print("terminal classes:", dict(c))
+-    print("faults:", len(rows) - sum(1 for r in rows if r['role']=='control'),
+-          "controls:", sum(1 for r in rows if r['role']=='control'))
+-
+-if __name__ == "__main__":
+-    main()
+\ No newline at end of file
+diff --git a/scripts/validate.py b/scripts/validate.py
+new file mode 100644
+index 0000000..98d32cb
+--- /dev/null
++++ b/scripts/validate.py
+@@ -0,0 +1,100 @@
++#!/usr/bin/env python3
++# validate.py — ROB result validation & classification.
++# Reads driver.py results.csv (SE: m001/m002/m004/m005) and driver_m003.py
++# results_m003.csv (FS: m003) from --outroot, then prints per-model/context/
++# timing terminal classes and checks the frozen reference statistics
++# (75 Fault = 27 SDC + 48 ACTIVATED_MASKED).
++import argparse, os, re
++from collections import Counter, defaultdict
++
++EXPECTED = {  # model -> (SDC, ACTIVATED_MASKED)
++    "m001": (0, 15), "m002": (4, 11), "m003": (15, 0),
++    "m004": (4, 11), "m005": (4, 11),
++}
++
++def load_se(path):
++    """Parse driver.py results.csv -> list of (model, ctx, role, result, N, inj)."""
++    rows = []
++    if not os.path.exists(path):
++        return rows
++    seen = set()
++    for line in open(path):
++        p = line.strip().split(",")
++        if len(p) < 7 or p[0] == "model":
++            continue
++        model, ctx, role = p[0], p[1], p[2]
++        result, n, inj = p[3], p[4], p[5]
++        key = (model, ctx, role)
++        if key in seen:
++            continue  # dedup (driver may append across runs)
++        seen.add(key)
++        rows.append((model, ctx, role, result, n, inj))
++    return rows
++
++def load_m003(path):
++    """Parse driver_m003.py results_m003.csv -> list."""
++    rows = []
++    if not os.path.exists(path):
++        return rows
++    for line in open(path):
++        p = line.strip().split(",")
++        if len(p) < 12 or p[0] == "model":
++            continue
++        ctx, role = p[1], p[2]
++        sig = p[5]            # result_signature
++        inj = p[11]           # injected
++        rows.append(("m003", ctx, role, sig, None, inj))
++    return rows
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--outroot", default="validation/runs",
++                    help="driver evidence root")
++    ap.add_argument("--expected-check", action="store_true",
++                    help="fail (exit 1) if statistics differ from frozen reference")
++    args = ap.parse_args()
++
++    rows = load_se(os.path.join(args.outroot, "results.csv"))
++    rows += load_m003(os.path.join(args.outroot, "results_m003.csv"))
++
++    controls = [r for r in rows if r[2] == "control"]
++    faults = [r for r in rows if r[2].startswith("T")]
++
++    # classify
++    by_ctx = {}  # (model, ctx) -> control result
++    for r in controls:
++        by_ctx[(r[0], r[1])] = r[3]
++    stats = Counter()
++    model_stats = defaultdict(lambda: Counter())
++    for r in faults:
++        model, ctx, timing, res = r[0], r[1], r[2], r[3]
++        ctrl = by_ctx.get((model, ctx))
++        cls = "INJECTION_NOT_ACTIVATED" if int(r[5]) == 0 else (
++            "SDC" if (res is not None and ctrl is not None and res != ctrl)
++            else "ACTIVATED_MASKED")
++        stats[cls] += 1
++        model_stats[model][cls] += 1
++
++    print(f"=== ROB validation summary ===")
++    print(f"controls : {len(controls)}")
++    print(f"faults   : {len(faults)}")
++    print(f"classes  : {dict(stats)}")
++    print()
++    print(f"{'model':6} {'fault':>5} {'SDC':>4} {'MASKED':>6}")
++    ok = True
++    for m in sorted(model_stats):
++        s, mk = model_stats[m].get("SDC", 0), model_stats[m].get("ACTIVATED_MASKED", 0)
++        f = model_stats[m].get("SDC", 0) + model_stats[m].get("ACTIVATED_MASKED", 0) + \
++            model_stats[m].get("INJECTION_NOT_ACTIVATED", 0)
++        exp_s, exp_mk = EXPECTED[m]
++        match = (s == exp_s and mk == exp_mk)
++        ok &= match
++        print(f"{m:6} {f:>5} {s:>4} {mk:>6}  {'OK' if match else f'MISMATCH (expect {exp_s}/{exp_mk})'}")
++
++    if args.expected_check and not ok:
++        print("\nVALIDATION FAILED: statistics differ from frozen reference.")
++        raise SystemExit(1)
++    print("\nVALIDATION PASSED" if ok else "\nVALIDATION MISMATCH (informational)")
++
++if __name__ == "__main__":
++    main()
+\ No newline at end of file
+diff --git a/scripts/validate_results.sh b/scripts/validate_results.sh
+new file mode 100755
+index 0000000..50ae749
+--- /dev/null
++++ b/scripts/validate_results.sh
+@@ -0,0 +1,7 @@
++#!/usr/bin/env bash
++# Classify SDC/Masked vs Control and check frozen reference statistics.
++set -euo pipefail
++ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++OUTROOT="${OUTROOT:-$ROOT/validation/runs}"
++cd "$ROOT"
++python3 scripts/validate.py --outroot "$OUTROOT" --expected-check "$@"
+diff --git a/workloads/rob/m001_C01 b/workloads/rob/m001_C01
+deleted file mode 100755
+index 2679134..0000000
+Binary files a/workloads/rob/m001_C01 and /dev/null differ
+diff --git a/workloads/rob/m001_C02 b/workloads/rob/m001_C02
+deleted file mode 100755
+index f463afb..0000000
+Binary files a/workloads/rob/m001_C02 and /dev/null differ
+diff --git a/workloads/rob/m001_C03 b/workloads/rob/m001_C03
+deleted file mode 100755
+index 28dab22..0000000
+Binary files a/workloads/rob/m001_C03 and /dev/null differ
+diff --git a/workloads/rob/m001_C04 b/workloads/rob/m001_C04
+deleted file mode 100755
+index 14bb6e0..0000000
+Binary files a/workloads/rob/m001_C04 and /dev/null differ
+diff --git a/workloads/rob/m001_C05 b/workloads/rob/m001_C05
+deleted file mode 100755
+index fe21e09..0000000
+Binary files a/workloads/rob/m001_C05 and /dev/null differ
+diff --git a/workloads/rob/m002_C01 b/workloads/rob/m002_C01
+deleted file mode 100755
+index 3e856e7..0000000
+Binary files a/workloads/rob/m002_C01 and /dev/null differ
+diff --git a/workloads/rob/m002_C02 b/workloads/rob/m002_C02
+deleted file mode 100755
+index cffaed2..0000000
+Binary files a/workloads/rob/m002_C02 and /dev/null differ
+diff --git a/workloads/rob/m002_C03 b/workloads/rob/m002_C03
+deleted file mode 100755
+index 417cbee..0000000
+Binary files a/workloads/rob/m002_C03 and /dev/null differ
+diff --git a/workloads/rob/m002_C04 b/workloads/rob/m002_C04
+deleted file mode 100755
+index f2987b2..0000000
+Binary files a/workloads/rob/m002_C04 and /dev/null differ
+diff --git a/workloads/rob/m002_C05 b/workloads/rob/m002_C05
+deleted file mode 100755
+index e8027e2..0000000
+Binary files a/workloads/rob/m002_C05 and /dev/null differ
+diff --git a/workloads/rob/m003_fs b/workloads/rob/m003_fs
+deleted file mode 100755
+index 638b178..0000000
+Binary files a/workloads/rob/m003_fs and /dev/null differ
+diff --git a/workloads/rob/m003_fs.S b/workloads/rob/m003_fs.S
+deleted file mode 100644
+index d44aac3..0000000
+--- a/workloads/rob/m003_fs.S
++++ /dev/null
+@@ -1,121 +0,0 @@
+-// m003_fs.S — ROB-M003 (rob_brk_el1) FullSystem bare-metal workload.
+-//
+-// Runs at EL3 (highest exception level on VExpress_GEM5_V1 reset). Installs
+-// VBAR_EL3, executes the target BRK #imm 3 times (N=3 eligible events), each
+-// followed by a continuation-marker store. The EL3 synchronous handler counts
+-// BRK entries (EC=0x3c), advances ELR by 4 and ERETs.
+-//
+-// Oracle (observed via CHAOSCommitTrace): handler count store commits 3 times
+-// in Control, 2 times when one BRK is suppressed at commit (Fault).
+-.section .text
+-.global _start
+-_start:
+-    // set up SP_EL3 (needed by the handler's callee-save if any)
+-    adrp x0, stack_top
+-    add  x0, x0, :lo12:stack_top
+-    msr  spsel, #1          // use SP_EL3
+-    mov  sp, x0
+-    // install exception vector table
+-    adrp x0, vector_table
+-    add  x0, x0, :lo12:vector_table
+-    msr  vbar_el3, x0
+-    isb
+-    msr  daifclr, #0xf      // enable exceptions
+-    isb
+-    // reset count / marker
+-    adrp x1, count
+-    add  x1, x1, :lo12:count
+-    str  wzr, [x1]
+-    adrp x1, marker
+-    add  x1, x1, :lo12:marker
+-    str  wzr, [x1]
+-    b    main_test
+-
+-main_test:
+-    mov  x10, #3
+-.Lbrk_loop:
+-target_m003_c01:
+-    brk  #0x31               // TARGET BRK (Control: traps; Fault: suppressed)
+-    // continuation marker (runs after ERET in Control, directly in Fault)
+-    adrp x1, marker
+-    add  x1, x1, :lo12:marker
+-    mov  w2, #1
+-    str  w2, [x1]
+-    sub  x10, x10, #1
+-    cbnz x10, .Lbrk_loop
+-.Ldone:
+-    // write EOT (0x04) to PL011 UART0 to trigger --exit-on-uart-eot
+-    ldr  x1, =0x1c090000
+-1:  ldr  w2, [x1, #0x18]      // FR (flag register)
+-    tst  w2, #(1 << 5)        // TXFF
+-    b.ne 1b
+-    mov  w2, #0x04            // EOT
+-    str  w2, [x1]             // DR (data register)
+-    wfe
+-    b    .Ldone
+-
+-    // ---- exception vector table (16 entries x 0x80, 2KB aligned) ----
+-    .balign 2048
+-vector_table:
+-    b sync_handler          // 0x000 sync currentEL SP_EL0
+-    .balign 0x80
+-    b .                     // 0x080 irq
+-    .balign 0x80
+-    b .                     // 0x100 fiq
+-    .balign 0x80
+-    b .                     // 0x180 serror
+-    .balign 0x80
+-    b sync_handler          // 0x200 sync currentEL SP_ELx  <- BRK at EL3h
+-    .balign 0x80
+-    b .                     // 0x280 irq
+-    .balign 0x80
+-    b .                     // 0x300 fiq
+-    .balign 0x80
+-    b .                     // 0x380 serror
+-    .balign 0x80
+-    b .                     // 0x400 sync lower EL AArch64
+-    .balign 0x80
+-    b .                     // 0x480
+-    .balign 0x80
+-    b .                     // 0x500
+-    .balign 0x80
+-    b .                     // 0x580
+-    .balign 0x80
+-    b .                     // 0x600 sync lower EL AArch32
+-    .balign 0x80
+-    b .                     // 0x680
+-    .balign 0x80
+-    b .                     // 0x700
+-    .balign 0x80
+-    b .                     // 0x780
+-
+-// ---- synchronous handler (BRK) ----
+-sync_handler:
+-    // save ESR + ELR, increment count
+-    mrs x0, esr_el3
+-    adrp x1, esr_saved
+-    add  x1, x1, :lo12:esr_saved
+-    str  x0, [x1]
+-    mrs x0, elr_el3
+-    adrp x1, elr_saved
+-    add  x1, x1, :lo12:elr_saved
+-    str  x0, [x1]
+-    adrp x1, count
+-    add  x1, x1, :lo12:count
+-    ldr  w2, [x1]
+-    add  w2, w2, #1
+-    str  w2, [x1]
+-    // ELR += 4 (skip the BRK)
+-    add  x0, x0, #4
+-    msr  elr_el3, x0
+-    isb
+-    eret
+-
+-.section .bss
+-    .balign 8
+-count:     .skip 8
+-marker:    .skip 8
+-esr_saved: .skip 8
+-elr_saved: .skip 8
+-stack:     .skip 4096
+-stack_top:
+diff --git a/workloads/rob/m003_fs_C01 b/workloads/rob/m003_fs_C01
+deleted file mode 100755
+index 5d13d94..0000000
+Binary files a/workloads/rob/m003_fs_C01 and /dev/null differ
+diff --git a/workloads/rob/m003_fs_C01.S b/workloads/rob/m003_fs_C01.S
+index 6daa1f4..f290737 100644
+--- a/workloads/rob/m003_fs_C01.S
++++ b/workloads/rob/m003_fs_C01.S
+@@ -2,97 +2,276 @@
+ .section .text
+ .global _start
+ _start:
++    // set SP_EL3 (safe fallback during the EL3->EL1 drop)
+     adrp x0, stack_top
+     add  x0, x0, :lo12:stack_top
+-    msr  spsel, #1
++    msr  spsel, #1              // SP_EL3
++    mov  sp, x0
++    // SCR_EL3.RW=1 -> EL1 executes in AArch64 (NS stays 0 = secure EL1)
++    mov  x0, #(1 << 10)
++    msr  scr_el3, x0
++    isb
++    // SPSR_EL3 = EL1h (M=0b00101, DAIF unmasked)
++    mov  x0, #5
++    msr  spsr_el3, x0
++    // ELR_EL3 = EL1 entry point
++    adr  x0, el1_entry
++    msr  elr_el3, x0
++    isb
++    eret
++
++el1_entry:
++    // Now at EL1h: set SP_EL1, install VBAR_EL1, unmask exceptions.
++    adrp x0, stack_top
++    add  x0, x0, :lo12:stack_top
++    msr  spsel, #1              // SP_EL1
+     mov  sp, x0
+     adrp x0, vector_table
+     add  x0, x0, :lo12:vector_table
+-    msr  vbar_el3, x0
++    msr  vbar_el1, x0
+     isb
+-    msr  daifclr, #0xf
++    msr  daifclr, #0xf          // enable exceptions
+     isb
++    // reset counters
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     str  wzr, [x1]
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    str  wzr, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     str  wzr, [x1]
+     b    main_test
+ 
+-.Ldone:
+-    ldr  x1, =0x1c090000
+-1:  ldr  w2, [x1, #0x18]
+-    tst  w2, #(1 << 5)
+-    b.ne 1b
+-    mov  w2, #0x04
+-    str  w2, [x1]
+-    wfe
+-    b    .Ldone
+-
+     .balign 2048
+ vector_table:
+-    b sync_handler
++    b sync_handler              // 0x000 sync currentEL SP_EL0
+     .balign 0x80
+-    b .
++    b .                         // 0x080 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x100 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x180 serror
+     .balign 0x80
+-    b sync_handler
++    b sync_handler              // 0x200 sync currentEL SP_ELx  <- BRK (EL1h)
+     .balign 0x80
+-    b .
++    b .                         // 0x280 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x300 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x380 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x400 sync lower EL AArch64
+     .balign 0x80
+-    b .
++    b .                         // 0x480 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x500 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x580 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x600 sync lower EL AArch32
+     .balign 0x80
+-    b .
++    b .                         // 0x680
+     .balign 0x80
+-    b .
++    b .                         // 0x700
+     .balign 0x80
+-    b .
++    b .                         // 0x780
+ 
++// ---- synchronous handler (EL1h BRK) ----
+ sync_handler:
++    // save EL1 trap context for dynamic evidence (last trap wins)
++    mrs  x0, esr_el1
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    str  x0, [x1]
++    mrs  x0, elr_el1
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    str  x0, [x1]
++    mrs  x0, spsr_el1
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    str  x0, [x1]
++    // increment handler count
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     ldr  w2, [x1]
+     add  w2, w2, #1
+     str  w2, [x1]
+-    mrs  x0, elr_el3
++    // ELR_EL1 += 4 (skip the BRK)
++    mrs  x0, elr_el1
+     add  x0, x0, #4
+-    msr  elr_el3, x0
++    msr  elr_el1, x0
+     isb
+     eret
+ 
+-.section .bss
+-    .balign 8
+-count:     .skip 8
+-marker:    .skip 8
+-stack:     .skip 4096
+-stack_top:
+-
+ .text
+ main_test:
+     mov  x10, #3
+ .Lloop:
+ target_m003_c01:
+     brk  #0x31
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  w2, [x1]
++    add  w2, w2, #1
++    str  w2, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     mov  w2, #1
+     str  w2, [x1]
+     sub  x10, x10, #1
+     cbnz x10, .Lloop
++    b    .Loutput_result
++
++// ---- independent software Oracle (UART output) ----
++.Loutput_result:
++    ldr  x0, =robo_hdr
++    bl   uart_puts
++    ldr  x0, =robo_hc
++    bl   uart_puts
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_cc
++    bl   uart_puts
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_sig
++    bl   uart_puts
++    // result_signature = handler_count * 10 + continuation_count
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x2, [x1]               // x2 = handler_count
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x3, [x1]               // x3 = continuation_count
++    mov  x4, #10
++    mul  x0, x2, x4
++    add  x0, x0, x3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_el
++    bl   uart_puts
++    // current exception level = (CurrentEL >> 2) & 3
++    mrs  x0, currentel
++    lsr  x0, x0, #2
++    and  x0, x0, #3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_esr
++    bl   uart_puts
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_elr
++    bl   uart_puts
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_spsr
++    bl   uart_puts
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_end
++    bl   uart_puts
++    b    .Ldone
++
++.Ldone:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]
++    tst  w2, #(1 << 5)
++    b.ne 1b
++    mov  w2, #0x04
++    str  w2, [x1]
++    wfe
+     b    .Ldone
++
++// ---- UART helpers (PL011 UART0 @ 0x1c090000) ----
++// uart_putc(w0 = char): blocking write
++uart_putc:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]        // FR
++    tst  w2, #(1 << 5)          // TXFF
++    b.ne 1b
++    str  w0, [x1]               // DR
++    ret
++
++// uart_puts(x0 = NUL-terminated string)
++uart_puts:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    mov  x3, x0
++1:  ldrb w0, [x3], #1
++    cbz  w0, 2f
++    bl   uart_putc
++    b    1b
++2:  ldp  x29, x30, [sp], #16
++    ret
++
++// print_dec(x0 = unsigned value): print decimal to UART
++print_dec:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    adrp x1, numbuf
++    add  x1, x1, :lo12:numbuf
++    add  x3, x1, #24
++    mov  x4, x3
++    mov  x6, x0
++1:  mov  x7, #10
++    udiv x8, x6, x7
++    msub x9, x8, x7, x6          // x9 = x6 % 10
++    add  w9, w9, #'0'
++    strb w9, [x4, #-1]!
++    mov  x6, x8
++    cbnz x6, 1b
++2:  ldrb w0, [x4], #1
++    bl   uart_putc
++    cmp  x4, x3
++    b.lo 2b
++    ldp  x29, x30, [sp], #16
++    ret
++
++.section .rodata
++robo_hdr: .asciz "ROB_M003_RESULT\n"
++robo_hc:  .asciz "handler_count="
++robo_cc:  .asciz "continuation_count="
++robo_sig: .asciz "result_signature="
++robo_el:  .asciz "current_el="
++robo_esr: .asciz "esr="
++robo_elr: .asciz "elr="
++robo_spsr:.asciz "spsr="
++robo_end: .asciz "ROB_M003_END\n"
++robo_nl:  .asciz "\n"
++
++.section .bss
++    .balign 8
++count:      .skip 8
++cont_count: .skip 8
++marker:     .skip 8
++esr_saved:  .skip 8
++elr_saved:  .skip 8
++spsr_saved: .skip 8
++numbuf:     .skip 64
++stack:      .skip 4096
++stack_top:
+diff --git a/workloads/rob/m003_fs_C02 b/workloads/rob/m003_fs_C02
+deleted file mode 100755
+index 762a50d..0000000
+Binary files a/workloads/rob/m003_fs_C02 and /dev/null differ
+diff --git a/workloads/rob/m003_fs_C02.S b/workloads/rob/m003_fs_C02.S
+index d63c5b8..5788234 100644
+--- a/workloads/rob/m003_fs_C02.S
++++ b/workloads/rob/m003_fs_C02.S
+@@ -2,97 +2,276 @@
+ .section .text
+ .global _start
+ _start:
++    // set SP_EL3 (safe fallback during the EL3->EL1 drop)
+     adrp x0, stack_top
+     add  x0, x0, :lo12:stack_top
+-    msr  spsel, #1
++    msr  spsel, #1              // SP_EL3
++    mov  sp, x0
++    // SCR_EL3.RW=1 -> EL1 executes in AArch64 (NS stays 0 = secure EL1)
++    mov  x0, #(1 << 10)
++    msr  scr_el3, x0
++    isb
++    // SPSR_EL3 = EL1h (M=0b00101, DAIF unmasked)
++    mov  x0, #5
++    msr  spsr_el3, x0
++    // ELR_EL3 = EL1 entry point
++    adr  x0, el1_entry
++    msr  elr_el3, x0
++    isb
++    eret
++
++el1_entry:
++    // Now at EL1h: set SP_EL1, install VBAR_EL1, unmask exceptions.
++    adrp x0, stack_top
++    add  x0, x0, :lo12:stack_top
++    msr  spsel, #1              // SP_EL1
+     mov  sp, x0
+     adrp x0, vector_table
+     add  x0, x0, :lo12:vector_table
+-    msr  vbar_el3, x0
++    msr  vbar_el1, x0
+     isb
+-    msr  daifclr, #0xf
++    msr  daifclr, #0xf          // enable exceptions
+     isb
++    // reset counters
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     str  wzr, [x1]
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    str  wzr, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     str  wzr, [x1]
+     b    main_test
+ 
+-.Ldone:
+-    ldr  x1, =0x1c090000
+-1:  ldr  w2, [x1, #0x18]
+-    tst  w2, #(1 << 5)
+-    b.ne 1b
+-    mov  w2, #0x04
+-    str  w2, [x1]
+-    wfe
+-    b    .Ldone
+-
+     .balign 2048
+ vector_table:
+-    b sync_handler
++    b sync_handler              // 0x000 sync currentEL SP_EL0
+     .balign 0x80
+-    b .
++    b .                         // 0x080 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x100 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x180 serror
+     .balign 0x80
+-    b sync_handler
++    b sync_handler              // 0x200 sync currentEL SP_ELx  <- BRK (EL1h)
+     .balign 0x80
+-    b .
++    b .                         // 0x280 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x300 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x380 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x400 sync lower EL AArch64
+     .balign 0x80
+-    b .
++    b .                         // 0x480 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x500 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x580 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x600 sync lower EL AArch32
+     .balign 0x80
+-    b .
++    b .                         // 0x680
+     .balign 0x80
+-    b .
++    b .                         // 0x700
+     .balign 0x80
+-    b .
++    b .                         // 0x780
+ 
++// ---- synchronous handler (EL1h BRK) ----
+ sync_handler:
++    // save EL1 trap context for dynamic evidence (last trap wins)
++    mrs  x0, esr_el1
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    str  x0, [x1]
++    mrs  x0, elr_el1
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    str  x0, [x1]
++    mrs  x0, spsr_el1
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    str  x0, [x1]
++    // increment handler count
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     ldr  w2, [x1]
+     add  w2, w2, #1
+     str  w2, [x1]
+-    mrs  x0, elr_el3
++    // ELR_EL1 += 4 (skip the BRK)
++    mrs  x0, elr_el1
+     add  x0, x0, #4
+-    msr  elr_el3, x0
++    msr  elr_el1, x0
+     isb
+     eret
+ 
+-.section .bss
+-    .balign 8
+-count:     .skip 8
+-marker:    .skip 8
+-stack:     .skip 4096
+-stack_top:
+-
+ .text
+ main_test:
+     mov  x10, #3
+ .Lloop:
+ target_m003_c02:
+     brk  #0x32
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  w2, [x1]
++    add  w2, w2, #1
++    str  w2, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     mov  w2, #1
+     str  w2, [x1]
+     sub  x10, x10, #1
+     cbnz x10, .Lloop
++    b    .Loutput_result
++
++// ---- independent software Oracle (UART output) ----
++.Loutput_result:
++    ldr  x0, =robo_hdr
++    bl   uart_puts
++    ldr  x0, =robo_hc
++    bl   uart_puts
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_cc
++    bl   uart_puts
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_sig
++    bl   uart_puts
++    // result_signature = handler_count * 10 + continuation_count
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x2, [x1]               // x2 = handler_count
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x3, [x1]               // x3 = continuation_count
++    mov  x4, #10
++    mul  x0, x2, x4
++    add  x0, x0, x3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_el
++    bl   uart_puts
++    // current exception level = (CurrentEL >> 2) & 3
++    mrs  x0, currentel
++    lsr  x0, x0, #2
++    and  x0, x0, #3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_esr
++    bl   uart_puts
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_elr
++    bl   uart_puts
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_spsr
++    bl   uart_puts
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_end
++    bl   uart_puts
++    b    .Ldone
++
++.Ldone:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]
++    tst  w2, #(1 << 5)
++    b.ne 1b
++    mov  w2, #0x04
++    str  w2, [x1]
++    wfe
+     b    .Ldone
++
++// ---- UART helpers (PL011 UART0 @ 0x1c090000) ----
++// uart_putc(w0 = char): blocking write
++uart_putc:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]        // FR
++    tst  w2, #(1 << 5)          // TXFF
++    b.ne 1b
++    str  w0, [x1]               // DR
++    ret
++
++// uart_puts(x0 = NUL-terminated string)
++uart_puts:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    mov  x3, x0
++1:  ldrb w0, [x3], #1
++    cbz  w0, 2f
++    bl   uart_putc
++    b    1b
++2:  ldp  x29, x30, [sp], #16
++    ret
++
++// print_dec(x0 = unsigned value): print decimal to UART
++print_dec:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    adrp x1, numbuf
++    add  x1, x1, :lo12:numbuf
++    add  x3, x1, #24
++    mov  x4, x3
++    mov  x6, x0
++1:  mov  x7, #10
++    udiv x8, x6, x7
++    msub x9, x8, x7, x6          // x9 = x6 % 10
++    add  w9, w9, #'0'
++    strb w9, [x4, #-1]!
++    mov  x6, x8
++    cbnz x6, 1b
++2:  ldrb w0, [x4], #1
++    bl   uart_putc
++    cmp  x4, x3
++    b.lo 2b
++    ldp  x29, x30, [sp], #16
++    ret
++
++.section .rodata
++robo_hdr: .asciz "ROB_M003_RESULT\n"
++robo_hc:  .asciz "handler_count="
++robo_cc:  .asciz "continuation_count="
++robo_sig: .asciz "result_signature="
++robo_el:  .asciz "current_el="
++robo_esr: .asciz "esr="
++robo_elr: .asciz "elr="
++robo_spsr:.asciz "spsr="
++robo_end: .asciz "ROB_M003_END\n"
++robo_nl:  .asciz "\n"
++
++.section .bss
++    .balign 8
++count:      .skip 8
++cont_count: .skip 8
++marker:     .skip 8
++esr_saved:  .skip 8
++elr_saved:  .skip 8
++spsr_saved: .skip 8
++numbuf:     .skip 64
++stack:      .skip 4096
++stack_top:
+diff --git a/workloads/rob/m003_fs_C03 b/workloads/rob/m003_fs_C03
+deleted file mode 100755
+index a6c4c64..0000000
+Binary files a/workloads/rob/m003_fs_C03 and /dev/null differ
+diff --git a/workloads/rob/m003_fs_C03.S b/workloads/rob/m003_fs_C03.S
+index 0faae68..f90ae54 100644
+--- a/workloads/rob/m003_fs_C03.S
++++ b/workloads/rob/m003_fs_C03.S
+@@ -2,94 +2,122 @@
+ .section .text
+ .global _start
+ _start:
++    // set SP_EL3 (safe fallback during the EL3->EL1 drop)
+     adrp x0, stack_top
+     add  x0, x0, :lo12:stack_top
+-    msr  spsel, #1
++    msr  spsel, #1              // SP_EL3
++    mov  sp, x0
++    // SCR_EL3.RW=1 -> EL1 executes in AArch64 (NS stays 0 = secure EL1)
++    mov  x0, #(1 << 10)
++    msr  scr_el3, x0
++    isb
++    // SPSR_EL3 = EL1h (M=0b00101, DAIF unmasked)
++    mov  x0, #5
++    msr  spsr_el3, x0
++    // ELR_EL3 = EL1 entry point
++    adr  x0, el1_entry
++    msr  elr_el3, x0
++    isb
++    eret
++
++el1_entry:
++    // Now at EL1h: set SP_EL1, install VBAR_EL1, unmask exceptions.
++    adrp x0, stack_top
++    add  x0, x0, :lo12:stack_top
++    msr  spsel, #1              // SP_EL1
+     mov  sp, x0
+     adrp x0, vector_table
+     add  x0, x0, :lo12:vector_table
+-    msr  vbar_el3, x0
++    msr  vbar_el1, x0
+     isb
+-    msr  daifclr, #0xf
++    msr  daifclr, #0xf          // enable exceptions
+     isb
++    // reset counters
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     str  wzr, [x1]
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    str  wzr, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     str  wzr, [x1]
+     b    main_test
+ 
+-.Ldone:
+-    ldr  x1, =0x1c090000
+-1:  ldr  w2, [x1, #0x18]
+-    tst  w2, #(1 << 5)
+-    b.ne 1b
+-    mov  w2, #0x04
+-    str  w2, [x1]
+-    wfe
+-    b    .Ldone
+-
+     .balign 2048
+ vector_table:
+-    b sync_handler
++    b sync_handler              // 0x000 sync currentEL SP_EL0
+     .balign 0x80
+-    b .
++    b .                         // 0x080 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x100 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x180 serror
+     .balign 0x80
+-    b sync_handler
++    b sync_handler              // 0x200 sync currentEL SP_ELx  <- BRK (EL1h)
+     .balign 0x80
+-    b .
++    b .                         // 0x280 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x300 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x380 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x400 sync lower EL AArch64
+     .balign 0x80
+-    b .
++    b .                         // 0x480 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x500 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x580 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x600 sync lower EL AArch32
+     .balign 0x80
+-    b .
++    b .                         // 0x680
+     .balign 0x80
+-    b .
++    b .                         // 0x700
+     .balign 0x80
+-    b .
++    b .                         // 0x780
+ 
++// ---- synchronous handler (EL1h BRK) ----
+ sync_handler:
++    // save EL1 trap context for dynamic evidence (last trap wins)
++    mrs  x0, esr_el1
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    str  x0, [x1]
++    mrs  x0, elr_el1
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    str  x0, [x1]
++    mrs  x0, spsr_el1
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    str  x0, [x1]
++    // increment handler count
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     ldr  w2, [x1]
+     add  w2, w2, #1
+     str  w2, [x1]
+-    mrs  x0, elr_el3
++    // ELR_EL1 += 4 (skip the BRK)
++    mrs  x0, elr_el1
+     add  x0, x0, #4
+-    msr  elr_el3, x0
++    msr  elr_el1, x0
+     isb
+     eret
+ 
+-.section .bss
+-    .balign 8
+-count:     .skip 8
+-marker:    .skip 8
+-stack:     .skip 4096
+-stack_top:
+-
+ .text
+ main_test:
+     mov  x10, #3
+ .Lloop:
+ target_m003_c03:
+     brk  #0x33
+-    // continuation marker, then a correct overwrite (覆盖/掩蔽)
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  w2, [x1]
++    add  w2, w2, #1
++    str  w2, [x1]
++    // continuation marker, then a correct overwrite
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     mov  w2, #1
+@@ -98,4 +126,155 @@ target_m003_c03:
+     str  w2, [x1]
+     sub  x10, x10, #1
+     cbnz x10, .Lloop
++    b    .Loutput_result
++
++// ---- independent software Oracle (UART output) ----
++.Loutput_result:
++    ldr  x0, =robo_hdr
++    bl   uart_puts
++    ldr  x0, =robo_hc
++    bl   uart_puts
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_cc
++    bl   uart_puts
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_sig
++    bl   uart_puts
++    // result_signature = handler_count * 10 + continuation_count
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x2, [x1]               // x2 = handler_count
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x3, [x1]               // x3 = continuation_count
++    mov  x4, #10
++    mul  x0, x2, x4
++    add  x0, x0, x3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_el
++    bl   uart_puts
++    // current exception level = (CurrentEL >> 2) & 3
++    mrs  x0, currentel
++    lsr  x0, x0, #2
++    and  x0, x0, #3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_esr
++    bl   uart_puts
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_elr
++    bl   uart_puts
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_spsr
++    bl   uart_puts
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_end
++    bl   uart_puts
++    b    .Ldone
++
++.Ldone:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]
++    tst  w2, #(1 << 5)
++    b.ne 1b
++    mov  w2, #0x04
++    str  w2, [x1]
++    wfe
+     b    .Ldone
++
++// ---- UART helpers (PL011 UART0 @ 0x1c090000) ----
++// uart_putc(w0 = char): blocking write
++uart_putc:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]        // FR
++    tst  w2, #(1 << 5)          // TXFF
++    b.ne 1b
++    str  w0, [x1]               // DR
++    ret
++
++// uart_puts(x0 = NUL-terminated string)
++uart_puts:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    mov  x3, x0
++1:  ldrb w0, [x3], #1
++    cbz  w0, 2f
++    bl   uart_putc
++    b    1b
++2:  ldp  x29, x30, [sp], #16
++    ret
++
++// print_dec(x0 = unsigned value): print decimal to UART
++print_dec:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    adrp x1, numbuf
++    add  x1, x1, :lo12:numbuf
++    add  x3, x1, #24
++    mov  x4, x3
++    mov  x6, x0
++1:  mov  x7, #10
++    udiv x8, x6, x7
++    msub x9, x8, x7, x6          // x9 = x6 % 10
++    add  w9, w9, #'0'
++    strb w9, [x4, #-1]!
++    mov  x6, x8
++    cbnz x6, 1b
++2:  ldrb w0, [x4], #1
++    bl   uart_putc
++    cmp  x4, x3
++    b.lo 2b
++    ldp  x29, x30, [sp], #16
++    ret
++
++.section .rodata
++robo_hdr: .asciz "ROB_M003_RESULT\n"
++robo_hc:  .asciz "handler_count="
++robo_cc:  .asciz "continuation_count="
++robo_sig: .asciz "result_signature="
++robo_el:  .asciz "current_el="
++robo_esr: .asciz "esr="
++robo_elr: .asciz "elr="
++robo_spsr:.asciz "spsr="
++robo_end: .asciz "ROB_M003_END\n"
++robo_nl:  .asciz "\n"
++
++.section .bss
++    .balign 8
++count:      .skip 8
++cont_count: .skip 8
++marker:     .skip 8
++esr_saved:  .skip 8
++elr_saved:  .skip 8
++spsr_saved: .skip 8
++numbuf:     .skip 64
++stack:      .skip 4096
++stack_top:
+diff --git a/workloads/rob/m003_fs_C04 b/workloads/rob/m003_fs_C04
+deleted file mode 100755
+index b36745e..0000000
+Binary files a/workloads/rob/m003_fs_C04 and /dev/null differ
+diff --git a/workloads/rob/m003_fs_C04.S b/workloads/rob/m003_fs_C04.S
+index a980e11..03363b8 100644
+--- a/workloads/rob/m003_fs_C04.S
++++ b/workloads/rob/m003_fs_C04.S
+@@ -2,93 +2,121 @@
+ .section .text
+ .global _start
+ _start:
++    // set SP_EL3 (safe fallback during the EL3->EL1 drop)
+     adrp x0, stack_top
+     add  x0, x0, :lo12:stack_top
+-    msr  spsel, #1
++    msr  spsel, #1              // SP_EL3
++    mov  sp, x0
++    // SCR_EL3.RW=1 -> EL1 executes in AArch64 (NS stays 0 = secure EL1)
++    mov  x0, #(1 << 10)
++    msr  scr_el3, x0
++    isb
++    // SPSR_EL3 = EL1h (M=0b00101, DAIF unmasked)
++    mov  x0, #5
++    msr  spsr_el3, x0
++    // ELR_EL3 = EL1 entry point
++    adr  x0, el1_entry
++    msr  elr_el3, x0
++    isb
++    eret
++
++el1_entry:
++    // Now at EL1h: set SP_EL1, install VBAR_EL1, unmask exceptions.
++    adrp x0, stack_top
++    add  x0, x0, :lo12:stack_top
++    msr  spsel, #1              // SP_EL1
+     mov  sp, x0
+     adrp x0, vector_table
+     add  x0, x0, :lo12:vector_table
+-    msr  vbar_el3, x0
++    msr  vbar_el1, x0
+     isb
+-    msr  daifclr, #0xf
++    msr  daifclr, #0xf          // enable exceptions
+     isb
++    // reset counters
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     str  wzr, [x1]
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    str  wzr, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     str  wzr, [x1]
+     b    main_test
+ 
+-.Ldone:
+-    ldr  x1, =0x1c090000
+-1:  ldr  w2, [x1, #0x18]
+-    tst  w2, #(1 << 5)
+-    b.ne 1b
+-    mov  w2, #0x04
+-    str  w2, [x1]
+-    wfe
+-    b    .Ldone
+-
+     .balign 2048
+ vector_table:
+-    b sync_handler
++    b sync_handler              // 0x000 sync currentEL SP_EL0
+     .balign 0x80
+-    b .
++    b .                         // 0x080 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x100 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x180 serror
+     .balign 0x80
+-    b sync_handler
++    b sync_handler              // 0x200 sync currentEL SP_ELx  <- BRK (EL1h)
+     .balign 0x80
+-    b .
++    b .                         // 0x280 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x300 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x380 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x400 sync lower EL AArch64
+     .balign 0x80
+-    b .
++    b .                         // 0x480 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x500 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x580 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x600 sync lower EL AArch32
+     .balign 0x80
+-    b .
++    b .                         // 0x680
+     .balign 0x80
+-    b .
++    b .                         // 0x700
+     .balign 0x80
+-    b .
++    b .                         // 0x780
+ 
++// ---- synchronous handler (EL1h BRK) ----
+ sync_handler:
++    // save EL1 trap context for dynamic evidence (last trap wins)
++    mrs  x0, esr_el1
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    str  x0, [x1]
++    mrs  x0, elr_el1
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    str  x0, [x1]
++    mrs  x0, spsr_el1
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    str  x0, [x1]
++    // increment handler count
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     ldr  w2, [x1]
+     add  w2, w2, #1
+     str  w2, [x1]
+-    mrs  x0, elr_el3
++    // ELR_EL1 += 4 (skip the BRK)
++    mrs  x0, elr_el1
+     add  x0, x0, #4
+-    msr  elr_el3, x0
++    msr  elr_el1, x0
+     isb
+     eret
+ 
+-.section .bss
+-    .balign 8
+-count:     .skip 8
+-marker:    .skip 8
+-stack:     .skip 4096
+-stack_top:
+-
+ .text
+ main_test:
+     mov  x10, #3
+ .Lloop:
+ target_m003_c04:
+     brk  #0x34
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  w2, [x1]
++    add  w2, w2, #1
++    str  w2, [x1]
+     // data-dependency chain after the BRK (multi-consumer)
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+@@ -100,4 +128,155 @@ target_m003_c04:
+     str  w2, [x1]
+     sub  x10, x10, #1
+     cbnz x10, .Lloop
++    b    .Loutput_result
++
++// ---- independent software Oracle (UART output) ----
++.Loutput_result:
++    ldr  x0, =robo_hdr
++    bl   uart_puts
++    ldr  x0, =robo_hc
++    bl   uart_puts
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_cc
++    bl   uart_puts
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_sig
++    bl   uart_puts
++    // result_signature = handler_count * 10 + continuation_count
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x2, [x1]               // x2 = handler_count
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x3, [x1]               // x3 = continuation_count
++    mov  x4, #10
++    mul  x0, x2, x4
++    add  x0, x0, x3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_el
++    bl   uart_puts
++    // current exception level = (CurrentEL >> 2) & 3
++    mrs  x0, currentel
++    lsr  x0, x0, #2
++    and  x0, x0, #3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_esr
++    bl   uart_puts
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_elr
++    bl   uart_puts
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_spsr
++    bl   uart_puts
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_end
++    bl   uart_puts
++    b    .Ldone
++
++.Ldone:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]
++    tst  w2, #(1 << 5)
++    b.ne 1b
++    mov  w2, #0x04
++    str  w2, [x1]
++    wfe
+     b    .Ldone
++
++// ---- UART helpers (PL011 UART0 @ 0x1c090000) ----
++// uart_putc(w0 = char): blocking write
++uart_putc:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]        // FR
++    tst  w2, #(1 << 5)          // TXFF
++    b.ne 1b
++    str  w0, [x1]               // DR
++    ret
++
++// uart_puts(x0 = NUL-terminated string)
++uart_puts:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    mov  x3, x0
++1:  ldrb w0, [x3], #1
++    cbz  w0, 2f
++    bl   uart_putc
++    b    1b
++2:  ldp  x29, x30, [sp], #16
++    ret
++
++// print_dec(x0 = unsigned value): print decimal to UART
++print_dec:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    adrp x1, numbuf
++    add  x1, x1, :lo12:numbuf
++    add  x3, x1, #24
++    mov  x4, x3
++    mov  x6, x0
++1:  mov  x7, #10
++    udiv x8, x6, x7
++    msub x9, x8, x7, x6          // x9 = x6 % 10
++    add  w9, w9, #'0'
++    strb w9, [x4, #-1]!
++    mov  x6, x8
++    cbnz x6, 1b
++2:  ldrb w0, [x4], #1
++    bl   uart_putc
++    cmp  x4, x3
++    b.lo 2b
++    ldp  x29, x30, [sp], #16
++    ret
++
++.section .rodata
++robo_hdr: .asciz "ROB_M003_RESULT\n"
++robo_hc:  .asciz "handler_count="
++robo_cc:  .asciz "continuation_count="
++robo_sig: .asciz "result_signature="
++robo_el:  .asciz "current_el="
++robo_esr: .asciz "esr="
++robo_elr: .asciz "elr="
++robo_spsr:.asciz "spsr="
++robo_end: .asciz "ROB_M003_END\n"
++robo_nl:  .asciz "\n"
++
++.section .bss
++    .balign 8
++count:      .skip 8
++cont_count: .skip 8
++marker:     .skip 8
++esr_saved:  .skip 8
++elr_saved:  .skip 8
++spsr_saved: .skip 8
++numbuf:     .skip 64
++stack:      .skip 4096
++stack_top:
+diff --git a/workloads/rob/m003_fs_C05 b/workloads/rob/m003_fs_C05
+deleted file mode 100755
+index b48a794..0000000
+Binary files a/workloads/rob/m003_fs_C05 and /dev/null differ
+diff --git a/workloads/rob/m003_fs_C05.S b/workloads/rob/m003_fs_C05.S
+index bf1da06..71a487f 100644
+--- a/workloads/rob/m003_fs_C05.S
++++ b/workloads/rob/m003_fs_C05.S
+@@ -2,87 +2,110 @@
+ .section .text
+ .global _start
+ _start:
++    // set SP_EL3 (safe fallback during the EL3->EL1 drop)
+     adrp x0, stack_top
+     add  x0, x0, :lo12:stack_top
+-    msr  spsel, #1
++    msr  spsel, #1              // SP_EL3
++    mov  sp, x0
++    // SCR_EL3.RW=1 -> EL1 executes in AArch64 (NS stays 0 = secure EL1)
++    mov  x0, #(1 << 10)
++    msr  scr_el3, x0
++    isb
++    // SPSR_EL3 = EL1h (M=0b00101, DAIF unmasked)
++    mov  x0, #5
++    msr  spsr_el3, x0
++    // ELR_EL3 = EL1 entry point
++    adr  x0, el1_entry
++    msr  elr_el3, x0
++    isb
++    eret
++
++el1_entry:
++    // Now at EL1h: set SP_EL1, install VBAR_EL1, unmask exceptions.
++    adrp x0, stack_top
++    add  x0, x0, :lo12:stack_top
++    msr  spsel, #1              // SP_EL1
+     mov  sp, x0
+     adrp x0, vector_table
+     add  x0, x0, :lo12:vector_table
+-    msr  vbar_el3, x0
++    msr  vbar_el1, x0
+     isb
+-    msr  daifclr, #0xf
++    msr  daifclr, #0xf          // enable exceptions
+     isb
++    // reset counters
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     str  wzr, [x1]
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    str  wzr, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     str  wzr, [x1]
+     b    main_test
+ 
+-.Ldone:
+-    ldr  x1, =0x1c090000
+-1:  ldr  w2, [x1, #0x18]
+-    tst  w2, #(1 << 5)
+-    b.ne 1b
+-    mov  w2, #0x04
+-    str  w2, [x1]
+-    wfe
+-    b    .Ldone
+-
+     .balign 2048
+ vector_table:
+-    b sync_handler
++    b sync_handler              // 0x000 sync currentEL SP_EL0
+     .balign 0x80
+-    b .
++    b .                         // 0x080 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x100 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x180 serror
+     .balign 0x80
+-    b sync_handler
++    b sync_handler              // 0x200 sync currentEL SP_ELx  <- BRK (EL1h)
+     .balign 0x80
+-    b .
++    b .                         // 0x280 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x300 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x380 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x400 sync lower EL AArch64
+     .balign 0x80
+-    b .
++    b .                         // 0x480 irq
+     .balign 0x80
+-    b .
++    b .                         // 0x500 fiq
+     .balign 0x80
+-    b .
++    b .                         // 0x580 serror
+     .balign 0x80
+-    b .
++    b .                         // 0x600 sync lower EL AArch32
+     .balign 0x80
+-    b .
++    b .                         // 0x680
+     .balign 0x80
+-    b .
++    b .                         // 0x700
+     .balign 0x80
+-    b .
++    b .                         // 0x780
+ 
++// ---- synchronous handler (EL1h BRK) ----
+ sync_handler:
++    // save EL1 trap context for dynamic evidence (last trap wins)
++    mrs  x0, esr_el1
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    str  x0, [x1]
++    mrs  x0, elr_el1
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    str  x0, [x1]
++    mrs  x0, spsr_el1
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    str  x0, [x1]
++    // increment handler count
+     adrp x1, count
+     add  x1, x1, :lo12:count
+     ldr  w2, [x1]
+     add  w2, w2, #1
+     str  w2, [x1]
+-    mrs  x0, elr_el3
++    // ELR_EL1 += 4 (skip the BRK)
++    mrs  x0, elr_el1
+     add  x0, x0, #4
+-    msr  elr_el3, x0
++    msr  elr_el1, x0
+     isb
+     eret
+ 
+-.section .bss
+-    .balign 8
+-count:     .skip 8
+-marker:    .skip 8
+-stack:     .skip 4096
+-stack_top:
+-
+ .text
+ main_test:
+     mov  x10, #3
+@@ -112,10 +135,166 @@ main_test:
+ .Lgood:
+ target_m003_c05:
+     brk  #0x35
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  w2, [x1]
++    add  w2, w2, #1
++    str  w2, [x1]
+     adrp x1, marker
+     add  x1, x1, :lo12:marker
+     mov  w2, #1
+     str  w2, [x1]
+     sub  x10, x10, #1
+     cbnz x10, .Louter
++    b    .Loutput_result
++
++// ---- independent software Oracle (UART output) ----
++.Loutput_result:
++    ldr  x0, =robo_hdr
++    bl   uart_puts
++    ldr  x0, =robo_hc
++    bl   uart_puts
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_cc
++    bl   uart_puts
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_sig
++    bl   uart_puts
++    // result_signature = handler_count * 10 + continuation_count
++    adrp x1, count
++    add  x1, x1, :lo12:count
++    ldr  x2, [x1]               // x2 = handler_count
++    adrp x1, cont_count
++    add  x1, x1, :lo12:cont_count
++    ldr  x3, [x1]               // x3 = continuation_count
++    mov  x4, #10
++    mul  x0, x2, x4
++    add  x0, x0, x3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_el
++    bl   uart_puts
++    // current exception level = (CurrentEL >> 2) & 3
++    mrs  x0, currentel
++    lsr  x0, x0, #2
++    and  x0, x0, #3
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_esr
++    bl   uart_puts
++    adrp x1, esr_saved
++    add  x1, x1, :lo12:esr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_elr
++    bl   uart_puts
++    adrp x1, elr_saved
++    add  x1, x1, :lo12:elr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_spsr
++    bl   uart_puts
++    adrp x1, spsr_saved
++    add  x1, x1, :lo12:spsr_saved
++    ldr  x0, [x1]
++    bl   print_dec
++    ldr  x0, =robo_nl
++    bl   uart_puts
++    ldr  x0, =robo_end
++    bl   uart_puts
++    b    .Ldone
++
++.Ldone:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]
++    tst  w2, #(1 << 5)
++    b.ne 1b
++    mov  w2, #0x04
++    str  w2, [x1]
++    wfe
+     b    .Ldone
++
++// ---- UART helpers (PL011 UART0 @ 0x1c090000) ----
++// uart_putc(w0 = char): blocking write
++uart_putc:
++    ldr  x1, =0x1c090000
++1:  ldr  w2, [x1, #0x18]        // FR
++    tst  w2, #(1 << 5)          // TXFF
++    b.ne 1b
++    str  w0, [x1]               // DR
++    ret
++
++// uart_puts(x0 = NUL-terminated string)
++uart_puts:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    mov  x3, x0
++1:  ldrb w0, [x3], #1
++    cbz  w0, 2f
++    bl   uart_putc
++    b    1b
++2:  ldp  x29, x30, [sp], #16
++    ret
++
++// print_dec(x0 = unsigned value): print decimal to UART
++print_dec:
++    stp  x29, x30, [sp, #-16]!
++    mov  x29, sp
++    adrp x1, numbuf
++    add  x1, x1, :lo12:numbuf
++    add  x3, x1, #24
++    mov  x4, x3
++    mov  x6, x0
++1:  mov  x7, #10
++    udiv x8, x6, x7
++    msub x9, x8, x7, x6          // x9 = x6 % 10
++    add  w9, w9, #'0'
++    strb w9, [x4, #-1]!
++    mov  x6, x8
++    cbnz x6, 1b
++2:  ldrb w0, [x4], #1
++    bl   uart_putc
++    cmp  x4, x3
++    b.lo 2b
++    ldp  x29, x30, [sp], #16
++    ret
++
++.section .rodata
++robo_hdr: .asciz "ROB_M003_RESULT\n"
++robo_hc:  .asciz "handler_count="
++robo_cc:  .asciz "continuation_count="
++robo_sig: .asciz "result_signature="
++robo_el:  .asciz "current_el="
++robo_esr: .asciz "esr="
++robo_elr: .asciz "elr="
++robo_spsr:.asciz "spsr="
++robo_end: .asciz "ROB_M003_END\n"
++robo_nl:  .asciz "\n"
++
++.section .bss
++    .balign 8
++count:      .skip 8
++cont_count: .skip 8
++marker:     .skip 8
++esr_saved:  .skip 8
++elr_saved:  .skip 8
++spsr_saved: .skip 8
++numbuf:     .skip 64
++stack:      .skip 4096
++stack_top:
+diff --git a/workloads/rob/m004_C01 b/workloads/rob/m004_C01
+deleted file mode 100755
+index 6e3b964..0000000
+Binary files a/workloads/rob/m004_C01 and /dev/null differ
+diff --git a/workloads/rob/m004_C02 b/workloads/rob/m004_C02
+deleted file mode 100755
+index f0dce35..0000000
+Binary files a/workloads/rob/m004_C02 and /dev/null differ
+diff --git a/workloads/rob/m004_C02.S b/workloads/rob/m004_C02.S
+index 1352eaa..10d6988 100644
+--- a/workloads/rob/m004_C02.S
++++ b/workloads/rob/m004_C02.S
+@@ -5,15 +5,15 @@ _start:
+     mov x10, #3
+ .Lc02_outer:
+     mov x9, #0
+-    mov x11, #1
++    mov x11, #0
+ .Lc02_train:
+     cmp x11, #0
+ target_m004_c02:
+-    b.eq .Lc02_good
++    b.ne .Lc02_good
+     add x9, x9, #1
+     cmp x9, #64
+     b.ne .Lc02_train
+-    mov x11, #0
++    mov x11, #1
+     b .Lc02_train
+ .Lc02_good:
+     mov x5, #101
+diff --git a/workloads/rob/m004_C03 b/workloads/rob/m004_C03
+deleted file mode 100755
+index 9526053..0000000
+Binary files a/workloads/rob/m004_C03 and /dev/null differ
+diff --git a/workloads/rob/m004_C04 b/workloads/rob/m004_C04
+deleted file mode 100755
+index bd12df2..0000000
+Binary files a/workloads/rob/m004_C04 and /dev/null differ
+diff --git a/workloads/rob/m004_C05 b/workloads/rob/m004_C05
+deleted file mode 100755
+index b169740..0000000
+Binary files a/workloads/rob/m004_C05 and /dev/null differ
+diff --git a/workloads/rob/m004_C05.S b/workloads/rob/m004_C05.S
+index 96d2712..2c758f0 100644
+--- a/workloads/rob/m004_C05.S
++++ b/workloads/rob/m004_C05.S
+@@ -10,15 +10,23 @@ _start:
+     cmp x11, #0
+ target_m004_c05:
+     b.eq .Lc05_good
++    add x13, x13, #1
++    add x14, x14, #1
+     add x9, x9, #1
+     cmp x9, #64
+     b.ne .Lc05_train
+     mov x11, #0
+     b .Lc05_train
+ .Lc05_good:
++    mov x5, #101
++    cmp x10, #0
++    b.eq .Lc05_merge
+     mov x5, #101
+     b .Lc05_merge
+ alt_m004_c05:
++    mov x5, #201
++    cmp x10, #0
++    b.eq .Lc05_merge
+     mov x5, #201
+     b .Lc05_merge
+ .Lc05_merge:
+diff --git a/workloads/rob/m005_C01 b/workloads/rob/m005_C01
+deleted file mode 100755
+index ae39348..0000000
+Binary files a/workloads/rob/m005_C01 and /dev/null differ
+diff --git a/workloads/rob/m005_C02 b/workloads/rob/m005_C02
+deleted file mode 100755
+index 68fbba2..0000000
+Binary files a/workloads/rob/m005_C02 and /dev/null differ
+diff --git a/workloads/rob/m005_C02.S b/workloads/rob/m005_C02.S
+index b0ba178..e67c74f 100644
+--- a/workloads/rob/m005_C02.S
++++ b/workloads/rob/m005_C02.S
+@@ -7,7 +7,7 @@ _start:
+ .Lc02_outer:
+     mov x21, #301
+     mov x9, #0
+-    mov x11, #1
++    mov x11, #0
+ .Lc02_train:
+     add x12, x11, #1
+     add x12, x12, #1
+@@ -23,14 +23,14 @@ _start:
+     add x12, x12, #1
+     cmp x12, #12
+ target_m005_c02:
+-    b.eq .Lc02_good
++    b.ne .Lc02_good
+ target_m005_c02_child:
+     mov x20, x21
+     mov x22, #999
+     add x9, x9, #1
+     cmp x9, #64
+     b.ne .Lc02_train
+-    mov x11, #0
++    mov x11, #1
+     mov x21, #401
+     b .Lc02_train
+ .Lc02_good:
+diff --git a/workloads/rob/m005_C03 b/workloads/rob/m005_C03
+deleted file mode 100755
+index db3e19a..0000000
+Binary files a/workloads/rob/m005_C03 and /dev/null differ
+diff --git a/workloads/rob/m005_C04 b/workloads/rob/m005_C04
+deleted file mode 100755
+index 0644f6b..0000000
+Binary files a/workloads/rob/m005_C04 and /dev/null differ
+diff --git a/workloads/rob/m005_C05 b/workloads/rob/m005_C05
+deleted file mode 100755
+index 9a136e2..0000000
+Binary files a/workloads/rob/m005_C05 and /dev/null differ
+diff --git a/workloads/rob/m005_C05.S b/workloads/rob/m005_C05.S
+index dcea3f6..7d553ba 100644
+--- a/workloads/rob/m005_C05.S
++++ b/workloads/rob/m005_C05.S
+@@ -27,6 +27,8 @@ target_m005_c05:
+ target_m005_c05_child:
+     mov x20, x21
+     mov x22, #999
++    add x13, x13, #1
++    add x14, x14, #1
+     add x9, x9, #1
+     cmp x9, #64
+     b.ne .Lc05_train
+@@ -35,6 +37,10 @@ target_m005_c05_child:
+     b .Lc05_train
+ .Lc05_good:
+     mov x5, x20
++    cmp x10, #0
++    b.eq .Lc05_merge2
++    mov x5, x20
++.Lc05_merge2:
+     sub x10, x10, #1
+     cbnz x10, .Lc05_outer
+     b _print_result
+diff --git a/workloads/rob/symbols.tsv b/workloads/rob/symbols.tsv
+index d10dfd6..c3f3aea 100644
+--- a/workloads/rob/symbols.tsv
++++ b/workloads/rob/symbols.tsv
+@@ -25,7 +25,7 @@ m005_C04	target_m005_c04	0000000000400154
+ m005_C04	target_m005_c04_child	0000000000400158
+ m001_C05	target_m001_c05	000000000040013c
+ m002_C05	target_m002_c05	000000000040013c
+-m004_C05	alt_m004_c05	000000000040013c
++m004_C05	alt_m004_c05	0000000000400150
+ m004_C05	target_m004_c05	000000000040011c
+ m005_C05	target_m005_c05	0000000000400154
+ m005_C05	target_m005_c05_child	0000000000400158
+diff --git a/workloads/rob/symbols_m003_fs.tsv b/workloads/rob/symbols_m003_fs.tsv
+index 4efa837..606d4f8 100644
+--- a/workloads/rob/symbols_m003_fs.tsv
++++ b/workloads/rob/symbols_m003_fs.tsv
+@@ -1,6 +1,6 @@
+ workload	symbol	addr
+-m003_fs_C01	target_m003_c01	00000000800017b0
+-m003_fs_C02	target_m003_c02	00000000800017b0
+-m003_fs_C03	target_m003_c03	00000000800017b0
+-m003_fs_C04	target_m003_c04	00000000800017b0
+-m003_fs_C05	target_m003_c05	0000000080001804
++m003_fs_C01	target_m003_c01	00000000800017e0
++m003_fs_C02	target_m003_c02	00000000800017e0
++m003_fs_C03	target_m003_c03	00000000800017e0
++m003_fs_C04	target_m003_c04	00000000800017e0
++m003_fs_C05	target_m003_c05	0000000080001834

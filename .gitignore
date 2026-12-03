@@ -30,3 +30,5 @@ validation/runs/
 *.sha256
 # deliverable SHA256 manifests
 *_SHA256.txt
+# run logs (reproduction evidence of record, regenerable)
+validation/*.log
