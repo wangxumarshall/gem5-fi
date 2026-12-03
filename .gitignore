@@ -1,0 +1,41 @@
+# External gem5 dependency (recorded in README/patches)
+gem5/
+
+# Historical results / evidence kept on disk but not part of the code repo
+results/
+cache_fi/results/
+cache_fi/results_R2/
+cache_fi/results_R3/
+cache_fi/results_R4/
+cache_fi/results_R5/
+cache_fi/evidence/
+cache_fi/evidence_corrective/
+cache_fi/evidence_R2/
+cache_fi/evidence_R3/
+cache_fi/evidence_R4/
+cache_fi/evidence_R5/
+cache_fi/results_repro_m005_se/
+results_repro_m005_se/
+
+# Historical package archives / status workbooks / audit reports
+*.zip
+*.xlsx
+!inputs/*.xlsx
+CACHE_Coherence_*
+cache_fi/CACHE_Coherence_*
+cache_fi/CACHE_M003_M004_M005_R*_Execution_Audit*.md
+cache_fi/CACHE_M003_M004_M005_R4_Supplement*.md
+cache_fi/CACHE_M003_M004_M005_R5_Execution_Audit.md
+cache_fi/README_R4.md
+cache_fi/README_R5.md
+cache_fi/M005_BLOCKED.md
+
+# Build / Python caches
+__pycache__/
+*.pyc
+cache_fi/scripts/__pycache__/
+
+# Final ZIP / bundle live outside the repo (or are generated)
+*.bundle
+
+cache_fi/*_zip_sha256.txt

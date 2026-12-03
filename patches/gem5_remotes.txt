@@ -1,0 +1,2 @@
+origin	git@github.com:wangxumarshall/gem5-fi.git (fetch)
+origin	git@github.com:wangxumarshall/gem5-fi.git (push)

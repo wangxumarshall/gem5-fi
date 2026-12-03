@@ -1,0 +1,3 @@
+#!/bin/sh
+echo CACHEFI_FS_HELLO
+m5 exit

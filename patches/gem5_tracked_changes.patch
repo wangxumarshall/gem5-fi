@@ -1,0 +1,342 @@
+diff --git a/src/cpu/o3/commit.cc b/src/cpu/o3/commit.cc
+index e238b6e..56578cf 100644
+--- a/src/cpu/o3/commit.cc
++++ b/src/cpu/o3/commit.cc
+@@ -54,6 +54,7 @@
+ #include "cpu/o3/cpu.hh"
+ #include "cpu/o3/dyn_inst.hh"
+ #include "cpu/o3/limits.hh"
++#include "mem/cache/cache_fi.hh"
+ // gem5-fi W2.1: full definition for the read-only commit tracer called from
+ // commitHead below. Non-circular: CHAOSCommitTrace.hh forward-declares
+ // o3::CPU/o3::DynInst and does NOT include commit.hh (same rationale as the
+@@ -530,6 +531,7 @@ Commit::squashAll(ThreadID tid)
+ 
+     rob->squash(squashed_inst, tid);
+     iex::noteSquashInfo(tid, squashed_inst, "squash_all", 0);
++    cacheFiNoteSquash(tid, squashed_inst, "squash_all");
+     changedROBNumEntries[tid] = true;
+ 
+     // Send back the sequence number of the squashed instruction.
+@@ -1291,6 +1293,13 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
+ 
+     /* IEX paper experiments: read-only commit/propagation witness. */
+     iex::noteCommit(head_inst.get(), rob->getThreadEntries(tid));
++    cacheFiNoteInstCommit(head_inst.get());
++
++    if (cacheFiWantsCommit(head_inst->pcState().instAddr())) {
++        const Addr cpc = head_inst->pcState().instAddr();
++        cacheFiNoteCommit(tid, cpc, head_inst->seqNum,
++                          head_inst->staticInst->disassemble(cpc));
++    }
+ 
+     /* gem5-fi W2.1 */ if (chaosCommitTrace) {
+         // Read-only L2 commit trace, one line per committed instruction.
+diff --git a/src/cpu/o3/dyn_inst.cc b/src/cpu/o3/dyn_inst.cc
+index 0013ba7..941724a 100644
+--- a/src/cpu/o3/dyn_inst.cc
++++ b/src/cpu/o3/dyn_inst.cc
+@@ -387,6 +387,10 @@ DynInst::initiateAcc()
+ 
+     fault = staticInst->initiateAcc(this, traceData);
+     iex::noteInitiateAcc(this);
++    if (isStore())
++        cacheFiNoteStoreAccess(this, effAddr, physEffAddr, effSize);
++    else if (isLoad())
++        cacheFiNoteLoadAccess(this, effAddr, physEffAddr, effSize);
+ 
+     thread->noSquashFromTC = no_squash_from_TC;
+ 
+diff --git a/src/cpu/o3/dyn_inst.hh b/src/cpu/o3/dyn_inst.hh
+index 0514aa5..96bfe23 100644
+--- a/src/cpu/o3/dyn_inst.hh
++++ b/src/cpu/o3/dyn_inst.hh
+@@ -58,6 +58,7 @@
+ #include "cpu/o3/cpu.hh"
+ #include "cpu/o3/dyn_inst_ptr.hh"
+ #include "cpu/o3/iex_fault.hh"
++#include "mem/cache/cache_fi.hh"
+ #include "cpu/o3/lsq_unit.hh"
+ #include "cpu/op_class.hh"
+ #include "cpu/reg_class.hh"
+@@ -1206,7 +1207,9 @@ class DynInst : public ExecContext, public RefCounted
+         const PhysRegIdPtr reg = renamedSrcIdx(idx);
+         if (reg->is(InvalidRegClass))
+             return 0;
+-        return cpu->getReg(reg, threadNumber);
++        const RegVal val = cpu->getReg(reg, threadNumber);
++        cacheFiNoteSrcRead(this, idx, val);
++        return val;
+     }
+ 
+     void
+@@ -1236,6 +1239,7 @@ class DynInst : public ExecContext, public RefCounted
+         const uint64_t old = cpu->getReg(reg, threadNumber);
+         cpu->setReg(reg, val, threadNumber);
+         iex::noteRegWrite(this, idx, val, old);
++        cacheFiNoteRegWrite(this, idx, val, old);
+         setResult(reg->regClass(), val);
+     }
+ 
+diff --git a/src/cpu/o3/lsq_unit.cc b/src/cpu/o3/lsq_unit.cc
+index f9ab24c..ec52d9f 100644
+--- a/src/cpu/o3/lsq_unit.cc
++++ b/src/cpu/o3/lsq_unit.cc
+@@ -54,6 +54,7 @@
+ #include "cpu/o3/CHAOSLQ04/lq04_rules.hh"  // LQ04 pure eligibility/ordinal rules
+ #include "cpu/o3/CHAOSPropagation/CHAOSPropagation.hh"  // [LSU][OBS-L3] L3 hooks
+ #include "cpu/o3/dyn_inst.hh"
++#include "mem/cache/cache_fi.hh"
+ #include "cpu/o3/limits.hh"
+ #include "cpu/o3/lsq.hh"
+ #include "debug/Activity.hh"
+@@ -1418,6 +1419,7 @@ LSQUnit::writeback(const DynInstPtr &inst, PacketPtr pkt)
+ 
+         if (inst->fault == NoFault) {
+             // Complete access to copy data to proper place.
++            cacheFiNoteLoadPacket(inst.get(), pkt);
+             inst->completeAcc(pkt);
+         } else {
+             // If the instruction has an outstanding fault, we cannot complete
+diff --git a/src/cpu/o3/rob.cc b/src/cpu/o3/rob.cc
+index fb04a69..5ae3cd2 100644
+--- a/src/cpu/o3/rob.cc
++++ b/src/cpu/o3/rob.cc
+@@ -46,6 +46,7 @@
+ #include "cpu/o3/CHAOSCommitTrace/CHAOSCommitTrace.hh"  // FIX-B squash obs
+ #include "cpu/o3/dyn_inst.hh"
+ #include "cpu/o3/limits.hh"
++#include "mem/cache/cache_fi.hh"
+ #include "debug/Fetch.hh"
+ #include "debug/ROB.hh"
+ #include "params/BaseO3CPU.hh"
+@@ -378,6 +379,7 @@ ROB::doSquash(ThreadID tid)
+            converge on this loop via ROB::squash. */
+         if (cpu->chaosCommitTraceV2)
+             cpu->chaosCommitTraceV2->traceSquash((*squashIt[tid]).get());
++        cacheFiNoteInstSquash((*squashIt[tid]).get());
+ 
+ 
+         if (squashIt[tid] == instList[tid].begin()) {
+diff --git a/src/mem/abstract_mem.cc b/src/mem/abstract_mem.cc
+index 461fd4c..3df9336 100644
+--- a/src/mem/abstract_mem.cc
++++ b/src/mem/abstract_mem.cc
+@@ -44,6 +44,7 @@
+ 
+ #include "base/loader/memory_image.hh"
+ #include "base/loader/object_file.hh"
++#include "mem/cache/cache_fi.hh"
+ #include "cpu/thread_context.hh"
+ #include "debug/LLSC.hh"
+ #include "debug/MemoryAccess.hh"
+@@ -448,6 +449,7 @@ AbstractMemory::access(PacketPtr pkt)
+         if (pmemAddr) {
+             pkt->setData(host_addr);
+         }
++        cacheFiOnMemoryRead(pkt);
+         TRACE_PACKET(pkt->req->isInstFetch() ? "IFetch" : "Read");
+         if (collectStats) {
+             stats.numReads[pkt->req->requestorId()]++;
+@@ -466,6 +468,7 @@ AbstractMemory::access(PacketPtr pkt)
+         if (writeOK(pkt)) {
+             if (pmemAddr) {
+                 pkt->writeData(host_addr);
++                cacheFiOnMemoryWrite(pkt);
+                 DPRINTF(MemoryAccess, "%s write due to %s\n",
+                         __func__, pkt->print());
+             }
+diff --git a/src/mem/cache/SConscript b/src/mem/cache/SConscript
+index 248eb6d..722cdff 100644
+--- a/src/mem/cache/SConscript
++++ b/src/mem/cache/SConscript
+@@ -44,6 +44,7 @@ SimObject('Cache.py', sim_objects=[
+     enums=['Clusivity'])
+ 
+ Source('base.cc')
++Source('cache_fi.cc')
+ Source('cache.cc')
+ Source('cache_blk.cc')
+ Source('mshr.cc')
+diff --git a/src/mem/cache/base.cc b/src/mem/cache/base.cc
+index 1d3232e..ffbacf5 100644
+--- a/src/mem/cache/base.cc
++++ b/src/mem/cache/base.cc
+@@ -44,6 +44,7 @@
+  */
+ 
+ #include "mem/cache/base.hh"
++#include "mem/cache/cache_fi.hh"
+ #include "mem/cache/CHAOSCache/CHAOSCache.hh"  // v1.2 Phase 14: victim hook
+ #include "cpu/o3/chaos_lsu_trigger.hh"  // LSU W2 F6 event source (CasSuccess)
+ #include "cpu/o3/CHAOSPropagation/CHAOSPropagation.hh"  // LSU v3.2.4 store fault
+@@ -257,6 +258,7 @@ BaseCache::allocateWriteBuffer(PacketPtr pkt, Tick time)
+     }
+ 
+     writeBuffer.allocate(blk_addr, blkSize, pkt, time, order++);
++    cacheFiOnWriteBufferEnqueue(name().c_str(), pkt);
+ 
+     if (writeBuffer.isFull()) {
+         setBlocked((BlockedCause)MSHRQueue_WriteBuffer);
+@@ -1197,6 +1199,7 @@ void
+ BaseCache::satisfyRequest(PacketPtr pkt, CacheBlk *blk, bool, bool)
+ {
+     assert(pkt->isRequest());
++    cacheFiM001Satisfy(name().c_str(), pkt, blk, blkSize);
+ 
+     assert(blk && blk->isValid());
+     // Occasionally this is not true... if we are a lower-level cache
+@@ -1293,6 +1296,7 @@ BaseCache::satisfyRequest(PacketPtr pkt, CacheBlk *blk, bool, bool)
+         DPRINTF(CacheVerbose, "%s for %s (invalidation)\n", __func__,
+                 pkt->print());
+     }
++    cacheFiAfterSatisfy(name().c_str(), pkt, blk, blkSize);
+ }
+ 
+ /////////////////////////////////////////////////////
+@@ -1357,6 +1361,7 @@ BaseCache::access(PacketPtr pkt, CacheBlk *&blk, Cycles &lat,
+     // Access block in the tags
+     Cycles tag_latency(0);
+     blk = tags->accessBlock(pkt, tag_latency);
++    cacheFiNoteLookup(name().c_str(), pkt, blk, blkSize);
+ 
+     DPRINTF(Cache, "%s for %s %s\n", __func__, pkt->print(),
+             blk ? "hit " + blk->print() : "miss");
+@@ -1713,6 +1718,7 @@ BaseCache::handleFill(PacketPtr pkt, CacheBlk *blk, PacketList &writebacks,
+ 
+         updateBlockData(blk, pkt, has_old_data);
+     }
++    cacheFiOnFill(name().c_str(), pkt, blk, has_old_data, blkSize);
+     // The block will be ready when the payload arrives and the fill is done
+     blk->setWhenReady(clockEdge(fillLatency) + pkt->headerDelay +
+                       pkt->payloadDelay);
+@@ -1849,6 +1855,7 @@ BaseCache::writebackBlk(CacheBlk *blk)
+ 
+     pkt->allocate();
+     pkt->setDataFromBlock(blk->data, blkSize);
++    cacheFiOnWriteback(name().c_str(), pkt, blk, blkSize);
+ 
+     // v1.2 Phase 14 (plan item 2): victim/writeback-path fault. The
+     // registered CHAOSCache may XOR a byte of the IN-FLIGHT payload (the
+@@ -2101,6 +2108,7 @@ BaseCache::sendWriteQueuePacket(WriteQueueEntry* wq_entry)
+     PacketPtr tgt_pkt = wq_entry->getTarget()->pkt;
+ 
+     DPRINTF(Cache, "%s: write %s\n", __func__, tgt_pkt->print());
++    cacheFiOnWriteBufferSend(name().c_str(), tgt_pkt);
+ 
+     // forward as is, both for evictions and uncacheable writes
+     if (!memSidePort.sendTimingReq(tgt_pkt)) {
+diff --git a/src/mem/cache/cache.cc b/src/mem/cache/cache.cc
+index e22b02c..851f86f 100644
+--- a/src/mem/cache/cache.cc
++++ b/src/mem/cache/cache.cc
+@@ -45,6 +45,7 @@
+  */
+ 
+ #include "mem/cache/cache.hh"
++#include "mem/cache/cache_fi.hh"
+ 
+ #include <cassert>
+ 
+@@ -797,6 +798,8 @@ Cache::serviceMSHRTargets(MSHR *mshr, const PacketPtr pkt, CacheBlk *blk)
+             // either); otherwise we use the packet data.
+             if (blk && blk->isValid() &&
+                 (!mshr->isForward || !pkt->hasData())) {
++                cacheFiOnMshrService(name().c_str(), tgt_pkt, blk, true,
++                                     blkSize);
+                 satisfyRequest(tgt_pkt, blk, true, mshr->hasPostDowngrade());
+ 
+                 // How many bytes past the first request is this one
+@@ -851,6 +854,8 @@ Cache::serviceMSHRTargets(MSHR *mshr, const PacketPtr pkt, CacheBlk *blk)
+                 // responseLatency with no extra penalties.
+                 completion_time = clockEdge(responseLatency);
+             } else {
++                cacheFiOnMshrService(name().c_str(), tgt_pkt, blk, false,
++                                     blkSize);
+                 if (is_invalidate && blk && blk->isValid()) {
+                     // We are about to send a response to a cache above
+                     // that asked for an invalidation; we need to
+@@ -970,6 +975,7 @@ Cache::evictBlock(CacheBlk *blk)
+ 
+     PacketPtr pkt = (blk->isSet(CacheBlk::DirtyBit) || writebackClean) ?
+         writebackBlk(blk) : cleanEvictBlk(blk);
++    cacheFiNoteEvict(name().c_str(), pkt, blk, blkSize);
+ 
+     invalidateBlock(blk);
+ 
+@@ -1257,7 +1263,11 @@ Cache::handleSnoop(PacketPtr pkt, CacheBlk *blk, bool is_timing,
+     // Do this last in case it deallocates block data or something
+     // like that
+     if (blk_valid && invalidate) {
+-        invalidateBlock(blk);
++        if (!cacheFiM005SkipSnoop(name().c_str(), pkt, blk, blkSize)) {
++            invalidateBlock(blk);
++        } else {
++            DPRINTF(Cache, "CACHE-FI: skipped one reader L1D invalidate\n");
++        }
+         DPRINTF(Cache, "new state is %s\n", blk->print());
+     }
+ 
+@@ -1345,6 +1355,12 @@ Cache::recvTimingSnoopReq(PacketPtr pkt)
+         bool have_writable = !wb_pkt->hasSharers();
+         bool invalidate = pkt->isInvalidate();
+ 
++        // CACHE-FI M004: observe (do not alter) a snoop that matched a
++        // still-pending writeback entry, to decide whether a legal
++        // pre-visible cancel/override is even reachable.
++        cacheFiOnWriteBufferSnoopHit(name().c_str(), pkt, wb_pkt, respond,
++                                     invalidate);
++
+         if (!pkt->req->isUncacheable() && pkt->isRead() && !invalidate) {
+             assert(!pkt->needsWritable());
+             pkt->setHasSharers();
+diff --git a/src/mem/cache/tags/base_set_assoc.hh b/src/mem/cache/tags/base_set_assoc.hh
+index 8a394d6..19e6728 100644
+--- a/src/mem/cache/tags/base_set_assoc.hh
++++ b/src/mem/cache/tags/base_set_assoc.hh
+@@ -54,6 +54,7 @@
+ #include "base/logging.hh"
+ #include "base/types.hh"
+ #include "mem/cache/cache_blk.hh"
++#include "mem/cache/cache_fi.hh"
+ #include "mem/cache/replacement_policies/base.hh"
+ #include "mem/cache/replacement_policies/replaceable_entry.hh"
+ #include "mem/cache/tags/base.hh"
+@@ -127,6 +128,7 @@ class BaseSetAssoc : public BaseTags
+     CacheBlk* accessBlock(const PacketPtr pkt, Cycles &lat) override
+     {
+         CacheBlk *blk = findBlock({pkt->getAddr(), pkt->isSecure()});
++        blk = cacheFiM002Access(name().c_str(), this, pkt, blk, blkSize);
+ 
+         // Access all tags in parallel, hence one in each way.  The data side
+         // either accesses all blocks in parallel, or one block sequentially on
+@@ -184,6 +186,9 @@ class BaseSetAssoc : public BaseTags
+         CacheBlk* victim = entries.empty() ? nullptr :
+             static_cast<CacheBlk*>(replacementPolicy->getVictim(entries));
+ 
++        victim = cacheFiM006Victim(name().c_str(), this, key.address,
++                                   victim, entries, blkSize);
++
+         // There is only one eviction for this replacement
+         evict_blks.push_back(victim);
+ 
+diff --git a/src/mem/mem_ctrl.cc b/src/mem/mem_ctrl.cc
+index 97c7741..7b79f5f 100644
+--- a/src/mem/mem_ctrl.cc
++++ b/src/mem/mem_ctrl.cc
+@@ -41,6 +41,7 @@
+ #include "mem/mem_ctrl.hh"
+ 
+ #include "base/trace.hh"
++#include "mem/cache/cache_fi.hh"
+ #include "debug/DRAM.hh"
+ #include "debug/Drain.hh"
+ #include "debug/MemCtrl.hh"
+@@ -449,6 +450,7 @@ MemCtrl::recvTimingReq(PacketPtr pkt)
+             return false;
+         } else {
+             addToWriteQueue(pkt, pkt_count, dram);
++            cacheFiOnMemCtrlWrite(pkt);
+             // If we are not already scheduled to get a request out of the
+             // queue, do so now
+             if (!nextReqEvent.scheduled()) {
