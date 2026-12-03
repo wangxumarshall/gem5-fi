@@ -1,0 +1,4 @@
+Item | Before | After | Evidence
+v0.1 | 已有旧 OOO 候选与 RF/WB 工作簿 | 独立 ROB/Commit 设计，LSU 顺序和主列结构 | 覆盖、边界与源码审计
+状态 | 源基线已检查 | 研究者审核待办；实现、运行、链路验证待办 | 12_Validation
+v0.2 Final | v0.1：READY_FOR_REVIEW；Seed 空缺；M001/M002/M003/M004/M005 的部分生命周期/边界待确认 | 设计冻结：保留 5 模型、5 Workload、25 Fault、25 Control；明确 M001 +8 Cycles 与 DynInstPtr cancel 生命周期；M002 Palt/Pnew/old X0 phys 生命周期及 SVC committed-map 读取门槛；M003 BRK 抑制后的退休/续行；M004 完整 PCState；M005 ROB/Rename/IEW/IQ/LSQ 统一 cutoff；Seed=N/A_DETERMINISTIC；风险改为 IMPLEMENTATION_GATE；Validation 标记 DESIGN_FROZEN_FOR_IMPLEMENTATION。 | 基于原工作簿目标 commit 源码锚点和设计语义修订；不代表 Hook 已实现、编译、Pilot 或正式实验已执行。

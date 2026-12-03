@@ -1,0 +1,8 @@
+SubunitID | ArchitectureConcept | CoverageStatus | RelatedModels | CoverageAndExclusion
+ROB-SU01 | ROB（Reorder Buffer） | PARTIAL_COVERAGE | ROB-M001 / ROB-M005 | M001 覆盖完成资格导致的队首阻塞；M005 覆盖 squash 保留集合。未覆盖 ROB entry/data array、head/tail pointer 或占用计数位故障。
+ROB-SU02 | Completion Tracking Logic | SELECTED | ROB-M001 | 完成接收与 canCommit 发布；有界置位延迟。
+ROB-SU03 | Commit Logic | SELECTED | ROB-M002 | 按序提交发布架构目的映射。
+ROB-SU04 | Retirement Logic | TRACE_ONLY | ROB-M001 / ROB-M002 / ROB-M005 | 观测正常队首退休、删除和释放；独立 pop/retire pointer 故障暂缓。本方案的 M001/M002/M005 不注入退休队列存储或 pop 控制。
+ROB-SU05 | Exception Handling Interface | SELECTED | ROB-M003 | BRK 异常的 commit→trap 接口。
+ROB-SU06 | Branch Recovery Logic | SELECTED | ROB-M004 | 正确执行后错误重定向。
+ROB-SU07 | Flush / Squash Control | SELECTED | ROB-M005 | 恢复消息 cutoff 放宽而非丢消息。

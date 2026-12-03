@@ -1,0 +1,9 @@
+Parameter | Value | Assumption / Interpretation
+Models | 5 | ROB-M001–ROB-M005
+Contexts | 5 | C01–C05
+Timings | 3 | T01/T02/T03 = 10%/50%/90%
+Fault candidates |  | 75 if every context/timing is feasible; BLOCKED/N/A retained
+Control baselines |  | 25; one per Model×Context, reusable across 3 timings after hash match
+Total planned runs |  | 100 maximum, excluding preflight/pilot/repeats
+Seed policy | N/A_DETERMINISTIC | Static workloads and deterministic event selection; no PRNG unless re-reviewed
+Preflight status | NOT_RUN | No formal Fault launch until all applicable gates pass

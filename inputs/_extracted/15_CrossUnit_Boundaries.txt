@@ -1,0 +1,6 @@
+ModelID | OverlapAndDecision | CrossUnitOverlap | FirstDivergence | CountingRule
+ROB-M001 | 与 RF/WB-M004（完成通知丢失）不同：ROB-M001 已接收真实完成消息，只延迟 canCommit 发布，且到期/有效时释放；旧 CHAOSROB 永久漏置位不等价。 | DISTINCT_WITH_BOUNDARY | Commit::markCompletedInsts · L1406 fromIEW->insts[inst_num]->setCanCommit() | 按首个偏离的对象和拥有者划分
+ROB-M002 | 与 RNU（rename map speculative/RAT）和 RF/WB（PRF 数据/端口）不同：只改变 Commit 更新 committed rename map 的发布目标；必须记录 Palt/Pnew/oldX0 生命周期与 syscall ABI committed-map read。 | DISTINCT_WITH_BOUNDARY | Commit::commitHead · L1287–1288 renameMap[tid]->setEntry | 按首个偏离的对象和拥有者划分
+ROB-M003 | 与通用异常检测/RAS 不同：仅在 Commit 对指定 SoftwareBreakpoint BRK 做 fault suppression；异常生成、向量处理和其他 Fault 仍正常。旧 CHAOSRAS 机制只计一次，不叠加。 | LEGACY_REUSE | Commit::commitHead · L1175 getFault；L1181–1184 CHAOSRAS clear | 同一机制只计一次；沿用本次 ModelID
+ROB-M004 | 与 BPU 预测错误和 IEX 分支执行结果错误不同：分支实际执行及 IEW mispredict request 均正确，只有 Commit→Fetch 发布的完整恢复 PCState 被替换。 | DISTINCT_WITH_BOUNDARY | Commit::commit · L858 set(toIEW->commitInfo[tid].pc, fromIEW->pc[tid]) | 按首个偏离的对象和拥有者划分
+ROB-M005 | 与 BPU 错预测、IEX 错条件码及 RNU checkpoint 错误不同：真实恢复请求/PC 正确，只在 Commit 侧统一放宽 squash cutoff；child 必须被保留，其余更年轻错误路径项仍撤销。 | DISTINCT_WITH_BOUNDARY | Commit::commit · L824–828 正常计算 squashed_inst；L832/834/837/850 消费 | 按首个偏离的对象和拥有者划分

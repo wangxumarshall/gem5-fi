@@ -1,0 +1,11 @@
+Category | Item | Description | SourceLocation | Status
+运行身份 | ModelID/RunID/ContextID/PairID/Role/ConfigHash/BinarySHA256/Seed | 以配对 ID 关联；Seed 实际值待绑定。 |  | PLANNED
+动态指令 | core/tid/seq/pc/opcode/roi/event_ordinal/tick/cycle/stage | 运行内连接 seq；跨运行用标记和语义身份。 |  | PLANNED
+激活 | eligible/applied/old/new/consumed/release/cancel_reason | 区分命中、写入、被消费、释放或取消；Control 只计数。 |  | PLANNED
+恢复消息 | reason,branch_seq,cutoff,pc_state,squashInst,epoch | 从 IEW、Commit、ROB、Fetch、Rename 和 IEW 消费记录串接。 |  | PLANNED
+Oracle 与终态 | raw_payload/exit_cause/exit_event_code/detector/result/evidence_ref | 保留原始输出和失败原因；trace 不替代独立 Oracle。 |  | PLANNED
+ROB-M001 | head_seen,due_tick,release_tick,release_cancel_reason | branch/LSU 保持正常；区分提交前到达与在头阻塞 |  | PLANNED
+ROB-M002 | committed_x0_before,planned_pnew,published_palt,abi_x0,exit_code | Syscall 参数读取不等价于常规算术读；以真实架构读取为证 |  | PLANNED
+ROB-M003 | pending_fault_before,pending_fault_after,trap_requested,vector_entered,esr,elr,handler_count | handler 软件可见差异与检测事件分开 |  | PLANNED
+ROB-M004 | pred_pc,actual_pc,iew_requested_pc,commit_published_pc,fetch_consumed_pc,cutoff | 记录完整 PCState 与预测元数据，排除次级重定向 |  | PLANNED
+ROB-M005 | branch_seq,child_seq,cutoff_before,cutoff_after,child_squashed,child_retired,consumer_phys_tag | 保留错路提交属于控制错误；检查其它错误路条目无异常保留 |  | PLANNED

@@ -1,0 +1,26 @@
+PropagationPathID | ModelID | NodeID | PreviousNode | ExpectedEvent | EvidenceCriterion | Status | ActualTraceRef
+ROB-M001-P01 | ROB-M001 | L0 |  | IEW 正常完成发送；Commit 接收同一 seq | 同动态目标和配对前缀 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M001-P01 | ROB-M001 | L1 | L0 | Commit 接收目标 IEW 消息，挂起 setCanCommit；保存 DynInstPtr/tid/seq/epoch 与 due_tick=clockEdge(Cycles(8)) | pending event 唯一；canCommit 保持 false；对象仍在 ROB；记录是否到达 ROB head | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M001-P01 | ROB-M001 | L2 | L1 | 到期回调重查对象存活/ROB membership/未 squash/未 drain/未完成；有效则置位，无效则取消 | release 或 cancel 恰好一次；drain/switch/teardown/重复消息均有 cancel_reason | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M001-P01 | ROB-M001 | L3 | L2 | +8 O3 周期恢复置位并正常退休；后继按序提交 | 因果关系按 seq/关联事件核验 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M001-P01 | ROB-M001 | L4 | L3 | RESULT 与 Control 一致；延迟与阻塞从 trace 判定 | 独立 Oracle 与正常退出/续行证据 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M002-P01 | ROB-M002 | L0 |  | 正确 MOV 结果进入 Pnew，X19/B 物理值已准备 | 同动态目标和配对前缀 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M002-P01 | ROB-M002 | L1 | L0 | setEntry 发布 Palt 给架构 X0 | 因果关系按 seq/关联事件核验 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M002-P01 | ROB-M002 | L2 | L1 | Commit committed map[X0] 从 Pnew 改为 Palt；X19 仍映射 Palt；旧 X0 phys 正常释放，Pnew quarantine | 首差仅 committed map publication；Palt 不释放；Pnew 不回收/重用；记录 map 与 freeList | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M002-P01 | ROB-M002 | L3 | L2 | SVC ABI 读取 X0，经 ThreadContext/CPU::getArchReg 访问 committed map，取得 Palt 中的 B | 必须用目标 commit 源码及运行时 tag/value 证明 ABI 读取路径；exit code=B≠A | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M002-P01 | ROB-M002 | L4 | L3 | SE exit event code 为 B，Control 为 A | 独立 Oracle 与正常退出/续行证据 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M003-P01 | ROB-M003 | L0 |  | BRK 正确生成 SoftwareBreakpoint | 同动态目标和配对前缀 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M003-P01 | ROB-M003 | L1 | L0 | 已到提交头的 Fault 清为 NoFault | 因果关系按 seq/关联事件核验 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M003-P01 | ROB-M003 | L2 | L1 | Fault 被定向转为 NoFault；不发 trap，不进入向量；BRK 正常退休 | 只目标 SoftwareBreakpoint 被抑制；异步/其他同步异常不变；记录 commit/retire | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M003-P01 | ROB-M003 | L3 | L2 | 顺序后继 continuation marker 执行并提交；handler count/ESR/ELR/cookie 不变 | 证明后继提交且无向量入口；仅 handler 未执行不足以证明正常续行 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M003-P01 | ROB-M003 | L4 | L3 | 续行都可见，Fault 缺少目标 handler 副作用 | 独立 Oracle 与正常退出/续行证据 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M004-P01 | ROB-M004 | L0 |  | 真实误预测：预测不同，执行实际 PC 与 IEW 请求相同 | 同动态目标和配对前缀 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M004-P01 | ROB-M004 | L1 | L0 | Commit 发布 ALT PCState，cutoff 相同 | 因果关系按 seq/关联事件核验 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M004-P01 | ROB-M004 | L2 | L1 | Commit 发布完整 ALT PCState；Fetch 消费同一 ALT PCState；squash reason/cutoff 保持正常 | 比较完整 PCState 字段，不只 address；排除后续重定向覆盖 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M004-P01 | ROB-M004 | L3 | L2 | Commit 发布完整 ALT PCState；Fetch 消费同一 ALT PCState；squash reason/cutoff 保持正常 | 比较完整 PCState 字段，不只 address；排除后续重定向覆盖 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M004-P01 | ROB-M004 | L4 | L3 | 输出 T，Control 输出 G；须比对退出状态 | 独立 Oracle 与正常退出/续行证据 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M005-P01 | ROB-M005 | L0 |  | 真实误预测且错路第一条 MOV 已完成 | 同动态目标和配对前缀 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M005-P01 | ROB-M005 | L1 | L0 | 边界从 branch.seq 改为 child.seq | 因果关系按 seq/关联事件核验 | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M005-P01 | ROB-M005 | L2 | L1 | cutoff=child.seq；同一边界传播至 ROB/Rename/IEW/IQ/LSQ；child 被保留，其他更年轻错路项撤销 | 所有消费者记录同一 cutoff 与 includeSquashInst；child seq=branch.seq+1 且已执行/canCommit | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M005-P01 | ROB-M005 | L3 | L2 | cutoff=child.seq；同一边界传播至 ROB/Rename/IEW/IQ/LSQ；child 被保留，其他更年轻错路项撤销 | 所有消费者记录同一 cutoff 与 includeSquashInst；child seq=branch.seq+1 且已执行/canCommit | DESIGN_FROZEN_NOT_EXECUTED
+ROB-M005-P01 | ROB-M005 | L4 | L3 | 输出 M 或被覆盖；Control 输出 I，分类依实测 | 独立 Oracle 与正常退出/续行证据 | DESIGN_FROZEN_NOT_EXECUTED

@@ -1,0 +1,5 @@
+Version | Change | Rationale / Safe Migration | Evidence
+v0.2 SOURCE | 原工作簿 5 models × 5 R01-R05 = 25 Fault/25 Control；EventOrdinal=1 | 保留全部旧表作为历史设计基线；R01-R05 是模型内 workload/操作变体，不等价于 MMU C01-C05。 | 原工作簿 3/5/14 sheets
+vWhen5x3 ROB | 新增 5×5 Context + 5×5×3 Timing；25 Control | 严格采用 MMU C01-C05、T01/T02/T03 和 fault-off eligible-event 分位预扫描；结合 ROB 五个原故障模型重新定义上下文。 | 16–23 新增工作表
+Where frozen | ROB-M001–M005 Hook、变异操作、持续性不变 | 只扩展 workload/context/timing；不改模型定义，不把不同模型语义混为数据位翻转。 | 3/4/04_InjectionConfig
+Execution gate | 新设计候选 75 Fault + 25 Control | 仅为设计规模；必须先完成实现/编译/count-only/Pilot/每 M×C 的 N>=3 检查；不可触发明确 BLOCKED/N/A。 | 22_Acceptance_5x3

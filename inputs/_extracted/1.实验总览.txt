@@ -1,0 +1,16 @@
+项目 | 内容 | When 5×3 更新
+交付状态 | ROB/Commit v0.2 Final Design — DESIGN_FROZEN_FOR_IMPLEMENTATION；实现/运行验证仍待执行 | 原 R01–R05 是模型内部操作/负载变体，并非 MMU 标准 C01–C05；新增 C01–C05 机制上下文和 T01/T02/T03 动态合格事件分位点。
+范围 | ROB/Commit 代表性覆盖：5 个 Fault Models、5 个 Workloads、25 Fault Contexts、25 个一一配对 Control；保留原 20 个 Sheet。 | 75 个 Fault 候选 + 25 个 Model×Context Control；仅为设计规模，预扫描 N≥3、Hook/Pilot/生命周期验收通过后方可正式执行。
+参考 | gem5-fi-LSU.xlsx 主表结构和视觉格式；gem5-fi-MMU.xlsx 的对照、证据与状态口径；20261105 故障注入方案中的 OOO 历史工作簿只用于机制查重。
+源码基线 | 0202 · /home/sdc/gem5-fi-ding · fix/0202-six-chain-20261026 · 226778cf7d71e5cd47c8153fe7ef4eeabf82b858。行号对应此提交。
+交付与执行 | 本版为论文正式实验设计冻结版，可交付服务器实施；不代表 Hook 已实现、已编译、Pilot 或正式实验已运行。
+参数化布局 | 4 个 AArch64 SE workload、1 个 AArch64 EL1 FS workload；单核单线程；平台、ELF、链接地址、配置、ROI、实际命令、Seed 待绑定。固定值和序号均为设计参数。
+匹配对照 | 每个 Fault Context 与 Control 使用相同 ELF、输入、目标指令/动态事件、ROI、warm-up、配置和运行环境；唯一差异为目标故障操作。
+试验有效性 | 每个模型先完成 no-fault golden 与 count-only；未命中目标动态事件、目标状态不满足或多次命中时，不注入且不得替换事件。
+Seed 口径 | N/A_DETERMINISTIC：本方案的输入、汇编指令序列、目标标签、EventOrdinal、分支训练次数和 ALT 地址均由工作簿固定；未定义 PRNG/随机输入/随机注入选择。若服务器配置引入随机源，必须重新审核并提供权威 Seed。
+终态口径 | 区分 NO_ELIGIBLE_EVENT、INJECTION_NOT_ACTIVATED、ACTIVATED_MASKED、SQUASHED、SDC、GUEST_CRASH、GUEST_HANG、SIMULATOR_ERROR、INCONCLUSIVE；模拟器 panic 不得归类为 guest crash。
+M001事件生命周期 | 延迟采用 gem5 时钟边界 +8 Cycles；挂起项以 DynInstPtr/tid/seq/epoch 关联，检查 ROB 存活、未 squash、未完成、未 drain；drain/switch/CPU teardown 时取消，重复完成或对象失效时取消并记录，禁止对失效对象置位。
+M002映射生命周期 | M002 只改变 Commit 的 committed rename-map 发布目标。Palt 必须是已提交 X19 当前映射且在 X19 生命周期内保持映射；不释放 Palt。正常释放旧 X0 committed mapping；Pnew 不得被错误回收/重用，采用隔离/quarantine 至样本结束。需核对目标 commit 的 commit/free-list 实际顺序，若不能安全隔离则停止该模型。
+M003异常语义 | Control：BRK 触发 SoftwareBreakpoint、trap/向量入口和 handler 记录，ERET 返回。Fault：仅目标 BRK 的 pending Fault 变 NoFault，不产生该次 trap；BRK 按顺序退休，后继指令提交，handler 不执行，ESR/ELR/cookie 保持未更新；无关异常仍正常交付。
+M004 PCState | 替换的是完整 AArch64 PCState，不只替换地址整数。ALT 必须是同一 ELF 可执行、4-byte 对齐、同一 EL/安全态/执行态的指令边界；记录原预测/实际/IEW请求/Commit发布/Fetch消费 PCState 全字段及 squash 元数据。
+M005统一恢复边界 | 在唯一恢复消息上形成一致 cutoff；ROB doSquash、Rename、IEW、IQ、LSQ 必须消费同一 doneSeqNum/squash boundary 与 includeSquashInst 语义。child 必须同 tid、已入 ROB、已执行、NoFault、canCommit=1，且为 branch.seq+1；其他年轻错路指令仍被撤销。

@@ -1,0 +1,17 @@
+GateID | Area | AcceptCriterion | RequiredEvidence | Status | AppliesTo
+A01 | Source preservation | 原 3/4/5 模型、Hook、操作、持续性和源码锚点保持不变 | 源表值审计 + Hook/operation/duration diff | PENDING | 必需
+A02 | Legacy protection | 原 25 个 R01-R05 Fault/Control 设计与历史结果只读保留 | 原 ID/表值 hash 对照；新实验使用独立 ID | PENDING | 必需
+A03 | 5 contexts | 5 个模型各自有 C01-C05；上下文语义按 ROB 模型适配，不把 R01-R05 当作标准 C | 16_Context_5x5 25 行且唯一；每个场景有可执行序列 | PENDING | 必需
+A04 | 5x3 completeness | 5模型×5上下文×3时机=75个候选条件；不可触发明确 BLOCKED/N/A | 17_When_5x3_75 75行、唯一 ID | PENDING | 必需
+A05 | Dynamic timing | 每 (M,C) fault-off 预扫描 N>=3；T01/T02/T03=ceil(10/50/90%*N) 且 rank 不重复 | golden eligible-event CSV + planned/actual ordinal | PENDING | 必需
+A06 | Control matching | 每 (M,C) 一条完整 no-fault Control，供三时机共用 | 25 Control 的 workload/input/config/commit/ROI/hash 一致 | PENDING | 必需
+A07 | Same Where | 三个时机只改变 eligible-event ordinal，不改变 Hook/target field/operation/duration | Hook 与 fault operation diff + before/after | PENDING | 必需
+A08 | Single activation | 每个 Fault run 恰好一个首次目标激活；Control 为零；持久状态按模型语义保留 | FaultArmed/Activated counts + state lifetime | PENDING | 必需
+A09 | M001 lifecycle | +8 cycle pending event 具备 DynInstPtr/tid/seq/epoch 校验；drain/squash/remove/teardown 取消安全 | release/cancel reason 与 exactly-once evidence | PENDING | ROB-M001
+A10 | M002 committed map | Palt 保持 X19 映射且不释放；Pnew quarantine；证明 SVC 读 committed map | map/tag/value/freeList/ABI read trace | PENDING | ROB-M002
+A11 | M003 BRK | 只抑制精确 SoftwareBreakpoint；Fault 下 BRK retire 且 continuation commit；Control handler 正常 | pending Fault/trap/vector/retire/marker | PENDING | ROB-M003
+A12 | M004 PCState | 完整 PCState 替换且 Commit 发布=Fetch 消费 ALT；无次级恢复覆盖 | full PCState fields + squash/recovery IDs | PENDING | ROB-M004
+A13 | M005 cutoff | ROB/Rename/IEW/IQ/LSQ 使用同一 cutoff；child 保留且更年轻错路项仍撤销 | per-consumer cutoff + child state + squash set | PENDING | ROB-M005
+A14 | Causal graph | FaultID→EventID→ParentEventID 及模型特定关联 ID 无断边 | trace join audit | PENDING | 必需
+A15 | Terminal oracle | 按 8.终态分类；guest crash 与 simulator error 分开；TRACE_INCOMPLETE 不判 Masked | Oracle + exit cause/code + stderr + terminal evidence | PENDING | 必需
+A16 | No forced outcomes | 上下文或时机不可实现时如实 BLOCKED/N/A，不替换模型/Hook/时机事件 | reason + preflight log + coverage matrix | PENDING | 必需

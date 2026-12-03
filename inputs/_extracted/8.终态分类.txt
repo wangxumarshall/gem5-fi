@@ -1,0 +1,15 @@
+TerminalState | Definition | RequiredEvidence | NotEquivalentTo | Notes
+NO_ELIGIBLE_EVENT | 目标事件在ROI内未出现 | funnel eligible=0；无injection事件 | Inactive/Masked | 不得替换事件
+INJECTION_NOT_ACTIVATED | 已注入但目标字段未被下游读取/消费 | injection事件存在；L0 reads=0或被覆盖 | Masked | 未激活不算成功传播
+ACTIVATED_MASKED | 错误被激活但架构状态/软件输出无差异，且有局部覆盖/纠正证据 | L1/L2/L3证据边 + oracle一致 | 未观测到差异 | M001 需证实延迟被实际消费且正常恢复、Oracle 一致。
+SQUASHED | 携带错误的推测指令被squash；错误未进入架构状态 | squash事件 + dyn_inst_seq | Masked | squash不等于更早消除
+DETECTED_CONTAINED | 检测机制报告错误并阻断传播 | detection_layer + 阻断证据 | Masked | 需要硬件或软件的明确检测与阻断证据。
+ARCH_STATE_CORRUPTION | 错误进入架构状态（寄存器/内存），但软件输出尚未显示差异 | commit/reg/memory证据 + 错误值 | SDC | 不等同SDC
+SDC | 软件可见输出与golden不一致且可归因于该故障 | 原始 Oracle 差异 + 可归因传播链 + guest 未检测 | Crash | M002 的正常 exit 事件码属于被测载荷。
+CRASH | guest程序/系统异常终止 | guest 异常终止或未恢复 trap，保留实际原因 | SDC | M002 的预设非零退出码属于正常结束路径。
+HANG/TIMEOUT | 达到绝对超时且无终态 | 超时证据 + 最后可证事件 | Masked | 保留注入日志
+TRACE_INCOMPLETE | 链路缺事件/缺关联键/缺终态 | 最后可证事件 + 缺失边 | Masked | 不得判Masked/Detected
+SIMULATOR_ERROR | 模拟器内部失败，未取得可靠 guest 终态 | 断言或 panic 原文与最后事件 | CRASH | 单独报告，剔除出 guest 终态统计。
+GUEST_CRASH | 客体执行异常终止或内核崩溃 | guest panic/oops/异常退出记录、PC/ESR/日志、simulator 正常结束证据 | SIMULATOR_ERROR | 必须与 gem5 自身 assertion/panic 分离。
+GUEST_HANG | 客体无进展且 watchdog 超时 | guest progress counter、ROB/Commit 状态、预定义 watchdog、simulator 仍运行证据 | SIMULATOR_ERROR | 超时阈值在正式运行前冻结；宿主进程崩溃不算 guest hang。
+INCONCLUSIVE | 证据不足、目标未唯一命中或链路不完整 | 缺失字段、count-only 失败原因、trace gap | SDC / MASKED / CRASH | 不得用最终输出猜测内部传播终态。

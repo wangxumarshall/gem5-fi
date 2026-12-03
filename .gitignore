@@ -1,0 +1,32 @@
+# ==== build artifacts & generated state (regenerable) ====
+gem5/build/
+gem5/.sconsign.dblite
+gem5/build_tools/__pycache__/
+*.pyc
+__pycache__/
+*.o
+*.d
+*.core
+
+# ==== workload ELF binaries (rebuildable from .S sources) ====
+workloads/rob/*
+!workloads/rob/*.S
+!workloads/rob/*.tsv
+
+# ==== experiment output / raw evidence (archived separately, not committed) ====
+evidence/
+audit/
+reports/
+ROB_FINAL/
+ROB_M003/
+ROB_M004_M005/
+ROB_Final_Evidence_Closure/
+deliverables/
+validation/runs/
+
+# ==== deliverable archives & checksums ====
+*.zip
+*.bundle
+*.sha256
+# deliverable SHA256 manifests
+*_SHA256.txt

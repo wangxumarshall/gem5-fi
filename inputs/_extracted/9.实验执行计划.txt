@@ -1,0 +1,5 @@
+Phase | Activity | Samples | EntryCriteria | ExitCriteria | Status | 5x3更新说明
+P0-设计 | 研究者审核 |  | 五个模型语义、5×5动态上下文、Fault-Control配对、源码锚点、Seed与终态规则已冻结；研究者确认本版本。 | 设计版本归档；不得将此阶段误称为 Hook/代码/实验已完成。 | DESIGN_FROZEN | 新增 5×5 Context + 5×5×3 Timing 设计；原 25 Fault/25 Control 仅为 legacy，不能作为新 5x3 完成。
+P1-基线 | 匹配 Control 与目标激励预检 | 25 | 绑定目标 commit、ELF/input/config SHA256、绝对路径、ROI/warm-up；完成反汇编、no-fault golden 与 count-only 事件唯一性/状态预检。 | 25 个 Control 通过；目标事件唯一且 eligible；输出、异常/恢复边界与预期一致；Seed 口径确认无随机源。 | NOT_RUN | 先对 25 个 Model×Context 执行 no-fault golden/count-only，确认 N≥3 和模型特定生命周期/边界，再执行 timing pilot。
+P2-Pilot | 定向激活和逐节点 trace 核验 |  | 定向 Hook/Trace 已实现；P0 通过；M001 生命周期、M002 phys 生命周期、M003 BRK 续行、M004 PCState、M005 统一 cutoff 门槛关闭。 | 每个模型至少一个 Pilot；首差、实际消费、恢复/提交及终态有完整证据；Fault/Control 仅差目标故障。 | NOT_RUN | 最多 75 Fault + 25 Control；正式执行仍需研究者批准，BLOCKED/N/A 不得强行补齐。
+P3-正式 | 配对运行 | 25 | P0/P1/P2 通过；5×5 Fault Context 与 25 个 Control 配置冻结；研究者授权正式运行。 | 25 Fault + 25 Control 归档；每个 SampleRunID 有输入/二进制/config hash、trace、Oracle、terminal state。 | NOT_RUN

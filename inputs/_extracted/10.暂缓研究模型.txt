@@ -1,0 +1,5 @@
+ModelID | Unit | FaultType | OriginalRunIDCount | Reason | Status | Notes
+ | ROB | Head/tail/占用计数翻转 |  | 会破坏模拟器容器/计数不变量，且缺硬件队列存储对象。 | DEFERRED | 历史 B06，只保留查重。
+ | Retirement | 直接删除、重复弹出 |  | 难以与模拟器崩溃区分；本轮以真实退休和释放做因果观测。 | DEFERRED | 历史 B04-d/B09-b。
+ | Completion | 永久丢失/过早 done |  | 已有旧实现或功能设计，首期选择可分辨的有界延迟。 | DEFERRED | 历史 D34/D35、RFWB-M004。
+ | Exception | 无类型门控的通用抑制 |  | 会吞无关异常，BRK 用定向可判别的软件语义。 | DEFERRED | 同源旧 B05-a 只计一次。

@@ -1,0 +1,11 @@
+Phase | Field | Type | Scope | RecordingContract | RequiredFor | DiagnosticRole
+Global | SampleRunID / ModelID / ContextID / TimingID | String | scenario | 唯一新运行身份；不复用原 ROB-Mxxx-Rxx-F ID | MANDATORY | 执行身份
+Global | FaultID / EventID / ParentEventID | u64/string | trace | 初始故障与后续事件建立显式因果边；支持一对多消费者 | MANDATORY | 因果图
+Timing | EligibleEventID / Ordinal / N | u64 | timing | 记录 fault-off golden N、目标 rank、实际触发 rank 与 EventID | NEW_REQUIRED | 证明动态时机
+Timing | ROIStart / ROIEnd / EpisodeID | tick/u64 | timing | 每个 (M,C) 有可复现 ROI 和独立 episode | NEW_REQUIRED | 时机边界
+ROB-M001 | DynInstPtr identity / tid / seq / epoch / ROB membership | pointer identity + scalar | event | 记录完成消息接收、pending event、due_tick、release/cancel reason、canCommit | MANDATORY | 区分延迟、head stall、取消
+ROB-M002 | committed map X0/X19 / Pnew / Palt / oldX0 / freeList | tag/value | event | 记录 map before/after、PRF value、Palt 存活、Pnew quarantine、SVC 读取 tag | MANDATORY | 确认唯一首差在 committed map
+ROB-M003 | pending Fault / SoftwareBreakpoint / trap / vector / handler / retire | state/event | event | 记录 Fault before/after、trap_requested、vector_entered、handler state、BRK retire、continuation commit | MANDATORY | 区分异常抑制与正常 trap
+ROB-M004 | predicted/actual/IEW requested/Commit published/Fetch consumed PCState | PCState | event | 完整记录 PCState 字段、squash reason/cutoff、landing、后续恢复 | MANDATORY | 定位错误重定向首差
+ROB-M005 | branch seq / child seq / cutoff per consumer / squash / retire | seq/state | event | ROB/Rename/IEW/IQ/LSQ 的 cutoff 和 includeSquashInst 一致；child 及更年轻项状态 | MANDATORY | 定位恢复边界差异
+Terminal | Oracle / guest exit / simulator status / terminal state | structured | run | 按原 8.终态分类；guest crash 与 simulator error 分开；trace 不完整不判 masked | MANDATORY | 终态归因
