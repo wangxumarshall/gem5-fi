@@ -65,3 +65,14 @@ The repository contains complete source, hooks, configs, workloads, runners
 and evidence builders for M001–M006; all SE entry points pass a Control smoke
 test. The only non-executed path is the frozen M005 FS platform, blocked for
 experimental reasons.
+
+## Path portability note
+
+`cache_fi/workloads/build/manifest.json` and
+`cache_fi/workloads/m005_se/manifest.json` store absolute server paths
+(`/home/sdc/gem5-fi-Cache/cache_fi/...`) for ELF and source files, because the
+runners consume them directly. Reproduction on this server is unaffected. If
+the repository is relocated, regenerate the workloads/manifests
+(`gen_workloads.py`, `gen_m004_sw_r5.py`, `gen_m005_se_r5.py`) or rewrite the
+manifest paths before running. `configs/fs_m005.py` also uses the recorded
+absolute FS asset path.
