@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GEM5 = os.path.join(ROOT, "gem5", "build", "ARM", "gem5.opt")
 CFG = os.path.join(ROOT, "gem5", "configs", "example", "arm", "rob_m003_fs.py")
 WLD = os.path.join(ROOT, "workloads", "rob")
-EV = os.path.join(ROOT, "ROB_FINAL", "corrective", "evidence")
+EV = os.path.join(ROOT, "validation", "runs")
 RESULTS = os.path.join(EV, "results_m003.csv")
 SYM = os.path.join(WLD, "symbols_m003_fs.tsv")
 
@@ -87,7 +87,14 @@ def main():
     ap.add_argument("--context", default=None)
     ap.add_argument("--phase", default="all",
                     choices=["control", "fault", "all"])
+    ap.add_argument("--outroot", default="validation/runs",
+                    help="evidence root dir")
+    ap.add_argument("--version", default="final", help="RunVersion tag")
     args = ap.parse_args()
+
+    global EV, RESULTS
+    EV = os.path.join(ROOT, args.outroot)
+    RESULTS = os.path.join(EV, "results_m003.csv")
 
     syms = load_symbols()
     ctxs = [args.context] if args.context else CONTEXTS
@@ -109,7 +116,7 @@ def main():
             print(f"  N={N} handler={hc} cont={cc} sig={sig} el={el} rc={rc}")
             with open(RESULTS, "a") as f:
                 f.write(f"m003,{ctx},control,{hc},{cc},{sig},{el},{esr},"
-                        f"{elr},{spsr},{N},{inj},CONTROL,corrective\n")
+                        f"{elr},{spsr},{N},{inj},CONTROL,{args.version}\n")
 
         if args.phase in ("fault", "all"):
             N, _, c_hc, c_cc, c_sig, c_el, _, _, _ = parse(
@@ -140,7 +147,7 @@ def main():
                       f"(control sig={c_sig}) inj={inj} {cls}")
                 with open(RESULTS, "a") as f:
                     f.write(f"m003,{ctx},{t},{hc},{cc},{sig},{el},{esr},"
-                            f"{elr},{spsr},{N},{inj},{cls},corrective\n")
+                            f"{elr},{spsr},{N},{inj},{cls},{args.version}\n")
 
 if __name__ == "__main__":
     main()

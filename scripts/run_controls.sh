@@ -8,4 +8,4 @@ rm -f "$OUTROOT/results.csv" "$OUTROOT/results_m003.csv"
 for m in m001 m002 m004 m005; do
   python3 scripts/driver.py --model "$m" --phase control --outroot "$OUTROOT" --version final
 done
-python3 scripts/driver_m003.py --phase control
+python3 scripts/driver_m003.py --phase control --outroot "$OUTROOT" --version final

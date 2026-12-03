@@ -8,4 +8,4 @@ cd "$ROOT"
 for m in m001 m002 m004 m005; do
   python3 scripts/driver.py --model "$m" --outroot "$OUTROOT" --version final
 done
-python3 scripts/driver_m003.py --phase all
+python3 scripts/driver_m003.py --phase all --outroot "$OUTROOT" --version final
