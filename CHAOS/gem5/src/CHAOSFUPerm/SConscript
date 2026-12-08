@@ -1,5 +1,0 @@
-Import('*')
-
-SimObject('CHAOSFUPerm.py', sim_objects=['CHAOSFUPerm'])
-Source('CHAOSFUPerm.cc')
-DebugFlag('CHAOSFUPerm')

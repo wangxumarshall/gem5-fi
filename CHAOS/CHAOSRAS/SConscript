@@ -1,5 +1,0 @@
-Import('*')
-
-SimObject('CHAOSRAS.py', sim_objects=['CHAOSRAS'], enums=[])
-Source('CHAOSRAS.cc')
-DebugFlag('CHAOSRAS')
