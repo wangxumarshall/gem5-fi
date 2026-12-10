@@ -203,7 +203,12 @@ M004-C03 的 3 个 Timing 在 `bpu_5x3/matrix/75_fault_matrix.csv` 中标记
 
 - 本地 BPU 冻结提交（gem5-fi-ding 仓库）：`e1ef753e9fe61e1f8575ea4260c8637108b35dc3`
 - 上游 base：`62c7bf284864b83f7308f5e14ca9c80812621c29`
-- GitHub BPU 分支内容提交：**`ddbc0f20678909562469928a772c64ff9e9a2cfe`**（父提交 `f104bd8` = main）
+- GitHub BPU 分支提交链（父 → 子）：
+  1. `f104bd8`（= main，`Merge pull request #63`）
+  2. `ddbc0f2`（BPU 最小仓库内容提交）
+  3. `5e8f47a`（审计 provenance 最终化）
+  4. `75b5b02`（补录冻结 workload ELF 二进制）
+- GitHub BPU 分支最终 HEAD：**`75b5b02bf2f6fa01c03cf3c0ad093e6b23e6cb58`**（此后仅本审计文件的最终化提交；最终 HEAD 精确值另见交付压缩包 `BPU_Git_Info.txt`）
 - GitHub 远程分支：`https://github.com/wangxumarshall/gem5-fi/tree/BPU`
 
 ---
