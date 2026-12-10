@@ -4,8 +4,10 @@
 # source itself is NOT vendored here; it is reconstructed from upstream via
 # patches/apply_patches.sh + patches/BPU_gem5.patch.
 
-# gem5 build / simulation outputs
-build/
+# gem5 build / simulation outputs (repo-root build dir only; the reconstructed
+# gem5 worktree is already covered by `gem5/` below, and bpu_5x3/build/ holds
+# the frozen workload ELF binaries which MUST be tracked)
+/build/
 m5out/
 *.opt
 *.debug
