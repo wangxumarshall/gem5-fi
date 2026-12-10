@@ -1,27 +1,29 @@
-# The official gem5 upstream source tree is vendored under CHAOS/gem5/ as
-# ordinary tracked files. These must NOT be committed:
-#   - the upstream .git database (large, nested)
-#   - build/m5out artifacts (huge; also covered by nested upstream .gitignore)
-CHAOS/gem5/.git/
+# BPU unit branch — minimal reproducible repository.
+#
+# gem5 build artifacts and run outputs must never be committed. The gem5
+# source itself is NOT vendored here; it is reconstructed from upstream via
+# patches/apply_patches.sh + patches/BPU_gem5.patch.
+
+# gem5 build / simulation outputs
 build/
 m5out/
+*.opt
+*.debug
+*.fast
+gem5.opt
 
-# Full-system-sim dependencies (kernels, disk images, dtb, boot ROM) —
-# ~2.5GB (ubuntu.img alone is ~2.2GB). Must NOT be committed. These are
-# the FS-mode deps used by Phase 3 (TLB/system-register FI); users fetch
-# them separately. The vendored gem5-fs source tree is now pulled in as
-# a git submodule at ./gem5-fs/ (tracking main). The large binary deps
-# were relocated to .gem5-fs-backup/ and remain untracked.
-.gem5-fs-backup/
-
-# logs
+# per-run outputs
+runs/
 *.log
+bpu_trace.jsonl
+run_meta.json
+count_summary.json
+__pycache__/
+*.pyc
 
+# reconstructed gem5 worktree (optional local checkout)
+gem5/
+
+# OS / editor cruft
 .DS_Store
 .claude/
-
-# experiment run outputs (not committed)
-runs/
-artifacts/
-__pycache__/
-cpts/

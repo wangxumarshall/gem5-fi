@@ -1,0 +1,33 @@
+{
+  "gem5_binary": "/home/sdc/gem5-fi-BPU/source/gem5-fi-ding/CHAOS/gem5/build/ARM/gem5.opt",
+  "gem5_sha256": "776358ac8a50332c15408539787c7554512500ab689dfca9324ccdfbdb283f66",
+  "gem5_round4_sha256": "0e4484a257f4754686bd61bd59b958e2a673440eb127c1561227b8ae3fb04e12",
+  "gem5_build_recipe": "cd /home/sdc/gem5-fi-BPU/source/gem5-fi-ding/CHAOS/gem5 && PYTHON_CONFIG=/home/sdc/py311/bin/python3.11-config /home/sdc/py311/bin/scons -j64 build/ARM/gem5.opt",
+  "elfs": [
+    {
+      "workload": "bpu_btb_hit",
+      "sha256": "b7b628ce3f68f210fae8c4e8cbe9606728327c45bc3dd5e60c91b4f2c5cefed9"
+    },
+    {
+      "workload": "bpu_direction",
+      "sha256": "a269f010fd91ec4e808d127bf3a45700bc1b02388bdaf67ec013eef3ffd2164f"
+    },
+    {
+      "workload": "bpu_indirect",
+      "sha256": "cd82fa665570b4675ebf33372a362f8e5e74c0b625ef98a18293eb9445d7de42"
+    },
+    {
+      "workload": "bpu_local_update",
+      "sha256": "7ba5b0fba519cc95609e8f2c9c4d38a494a6dbe030c591e95a3a4f13104ad485"
+    },
+    {
+      "workload": "bpu_ras_push",
+      "sha256": "84e6b033ae5da846026c3fcf8669240b05d8c4feaaf2733d8176eee15fd124d7"
+    }
+  ],
+  "excel": "976fd12960b45d22eb4dc848b0e94f011db87b0dafcadbfc2c89b702e2636467",
+  "ras_cc_sha256": "6b0575b1d12df626cd7b905db3791650861f60bf9cf53e81a613f885e433ddd5",
+  "gem5_git_head": "226778cf7d71e5cd47c8153fe7ef4eeabf82b858",
+  "v5_2_note": "no source change, no re-run; audit/report correction only",
+  "v5_2_1_note": "audit-script portability + RAS divergence causal-attribution correction; no source change; rerun_count=0"
+}

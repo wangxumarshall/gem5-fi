@@ -1,0 +1,23 @@
+{
+  "gem5_git_head": "226778cf7d71e5cd47c8153fe7ef4eeabf82b858",
+  "gem5_describe": "226778cf-dirty",
+  "ras_cc": {
+    "sha256": "6b0575b1d12df626cd7b905db3791650861f60bf9cf53e81a613f885e433ddd5",
+    "modified": false
+  },
+  "ras_hh": {
+    "sha256": "09fedb43fc0a9da306f734c3ead8dd249fa1f2c4ca3219b0c64674f232af89b1",
+    "modified": true
+  },
+  "bpred_unit_cc": {
+    "sha256": "cb65f532219c60db229020e9b28b5f3ab4b4c0bc21746ab95115e752955f6138",
+    "modified": true
+  },
+  "chaosbpufi_cc": {
+    "sha256": "addd48e8dc28cd97950bcf51fe6405b83836a19a9f124a6c0f3c850630c5dd3a",
+    "modified": "new"
+  },
+  "patch_sha256": "79cff2931805517e012386cdeeb9f1c9e81eac13de3e22b18e6a4f2658506e36",
+  "gem5_binary_sha256": "776358ac8a50332c15408539787c7554512500ab689dfca9324ccdfbdb283f66",
+  "conclusion": "ras.cc is unmodified (clean, matches HEAD 226778cf); the empty-pop/restore usedEntries overcount is upstream gem5 semantics, not a local modification."
+}

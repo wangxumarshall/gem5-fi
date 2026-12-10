@@ -1,0 +1,17 @@
+{
+  "description": "v5.2.2 最终验收：六项结论分别给出",
+  "matrix": {
+    "valid_faults": 72,
+    "blocked_faults": 3,
+    "valid_controls": 24,
+    "valid_count_only": 24
+  },
+  "m004_c03": "BLOCKED_DESIGN_CONFLICT (3)",
+  "experiment_rerun_count": 0,
+  "gem5_rebuild_count": 0,
+  "source_cpp_modification_count": 0,
+  "divergence_per_event_output": "131 records (43/44/44 for C05-T01/T02/T03), one record per ras_sidecar_divergence event",
+  "m004_identity": "12/12 FULL_PAIRED",
+  "fetch": "72 COMPLETE_CHAIN / 0 TRACE_INCOMPLETE",
+  "gem5_sha256": "776358ac8a50332c15408539787c7554512500ab689dfca9324ccdfbdb283f66"
+}

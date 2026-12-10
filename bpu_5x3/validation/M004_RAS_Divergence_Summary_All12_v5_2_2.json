@@ -1,0 +1,103 @@
+{
+  "samples": [
+    {
+      "run": "BPU-M004-C01-T01-F",
+      "context": "C01",
+      "status": "OK",
+      "classification": "EMPTY_RAS_RETURN_NO_TARGET",
+      "divergence_event_count": 0,
+      "empty_pop_count": 2
+    },
+    {
+      "run": "BPU-M004-C01-T02-F",
+      "context": "C01",
+      "status": "OK",
+      "classification": "EMPTY_RAS_RETURN_NO_TARGET",
+      "divergence_event_count": 0,
+      "empty_pop_count": 2
+    },
+    {
+      "run": "BPU-M004-C01-T03-F",
+      "context": "C01",
+      "status": "OK",
+      "classification": "EMPTY_RAS_RETURN_NO_TARGET",
+      "divergence_event_count": 0,
+      "empty_pop_count": 2
+    },
+    {
+      "run": "BPU-M004-C02-T01-F",
+      "context": "C02",
+      "status": "OK",
+      "classification": "NONE",
+      "divergence_event_count": 0,
+      "empty_pop_count": 0
+    },
+    {
+      "run": "BPU-M004-C02-T02-F",
+      "context": "C02",
+      "status": "OK",
+      "classification": "NONE",
+      "divergence_event_count": 0,
+      "empty_pop_count": 0
+    },
+    {
+      "run": "BPU-M004-C02-T03-F",
+      "context": "C02",
+      "status": "OK",
+      "classification": "NONE",
+      "divergence_event_count": 0,
+      "empty_pop_count": 0
+    },
+    {
+      "run": "BPU-M004-C04-T01-F",
+      "context": "C04",
+      "status": "OK",
+      "classification": "NONE",
+      "divergence_event_count": 0,
+      "empty_pop_count": 0
+    },
+    {
+      "run": "BPU-M004-C04-T02-F",
+      "context": "C04",
+      "status": "OK",
+      "classification": "NONE",
+      "divergence_event_count": 0,
+      "empty_pop_count": 0
+    },
+    {
+      "run": "BPU-M004-C04-T03-F",
+      "context": "C04",
+      "status": "OK",
+      "classification": "NONE",
+      "divergence_event_count": 0,
+      "empty_pop_count": 0
+    },
+    {
+      "run": "BPU-M004-C05-T01-F-R5",
+      "context": "C05",
+      "status": "OK",
+      "classification": "EMPTY_RAS_RETURN_NO_TARGET",
+      "divergence_event_count": 43,
+      "empty_pop_count": 1
+    },
+    {
+      "run": "BPU-M004-C05-T02-F-R5",
+      "context": "C05",
+      "status": "OK",
+      "classification": "EMPTY_RAS_RETURN_NO_TARGET",
+      "divergence_event_count": 44,
+      "empty_pop_count": 2
+    },
+    {
+      "run": "BPU-M004-C05-T03-F-R5",
+      "context": "C05",
+      "status": "OK",
+      "classification": "EMPTY_RAS_RETURN_NO_TARGET",
+      "divergence_event_count": 44,
+      "empty_pop_count": 2
+    }
+  ],
+  "count": 12,
+  "total_divergence_events": 131,
+  "total_empty_pop_events": 11
+}

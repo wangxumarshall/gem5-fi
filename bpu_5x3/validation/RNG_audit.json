@@ -1,0 +1,7 @@
+{
+  "M003": "N/A_DETERMINISTIC (SimpleIndirect recordTarget uses libc rand() with no srand() in the gem5 src; deterministic seed=1). Round-4 C05 uses unconditional BTB-miss outer branches \u2014 the indirect predictor is exercised only by the M003 target `br x9` at a single static PC (one set/tag), so no RNG replacement path is triggered by the new C05 training.",
+  "M001": "N/A_DETERMINISTIC (BTB, no RNG)",
+  "M002": "N/A_DETERMINISTIC (TournamentBP, no RNG)",
+  "M004": "N/A_DETERMINISTIC (RAS, no RNG)",
+  "M005": "N/A_DETERMINISTIC (LocalBP, no RNG)"
+}

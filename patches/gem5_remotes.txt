@@ -1,0 +1,2 @@
+upstream	https://github.com/gem5/gem5.git   (base commit 62c7bf28 = v25.1.0.1-6-g62c7bf2848)
+target	https://github.com/wangxumarshall/gem5-fi.git  (BPU branch)

@@ -1,0 +1,21 @@
+{
+  "samples": [
+    {
+      "run": "BPU-M004-C05-T01-F-R5",
+      "total_pops": 9,
+      "corrected_pops": 0
+    },
+    {
+      "run": "BPU-M004-C05-T02-F-R5",
+      "total_pops": 9,
+      "corrected_pops": 0
+    },
+    {
+      "run": "BPU-M004-C05-T03-F-R5",
+      "total_pops": 9,
+      "corrected_pops": 0
+    }
+  ],
+  "conclusion": "correction pop path (ras->pop in BPredUnit::squash return-correction) never fires in M004-C05 (corrected_pops=0). ras->pop returns nullptr on empty RAS and still decrements native tos; the sidecar guards empty pops and does not delete a valid entry. No source change required.",
+  "corrected_total": 0
+}
