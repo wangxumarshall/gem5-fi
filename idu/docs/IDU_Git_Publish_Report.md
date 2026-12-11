@@ -13,8 +13,9 @@
 | 推送方式 | 普通 `git push -u origin IDU`，未使用 force |
 | 远程校验 | `git ls-remote --heads origin IDU` 返回同一 SHA |
 
-> 本报告随后的文档提交会使分支 HEAD 前移；**IDU 代码提交固定为
-> `b6820a30b038454dd9f212fc70a710746b82188a`**，最终 HEAD 以远程分支为准。
+> **IDU 代码提交固定为 `b6820a30b038454dd9f212fc70a710746b82188a`。**
+> 文档提交会使其后的 HEAD 前移；打包时的最终 HEAD 记录在
+> `delivery/PACKAGE_MANIFEST.md` 与最终汇报中，远程分支以 `git ls-remote` 为准。
 
 ## 提交内容
 
