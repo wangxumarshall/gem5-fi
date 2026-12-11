@@ -137,4 +137,5 @@ Terminal、Fault Oracle、Control Oracle 完全一致（0 mismatch）**。
 - Remote：`https://github.com/wangxumarshall/gem5-fi.git`
 - 基础分支：`origin/main`（`f104bd83…`）
 - 目标分支：`IDU`（未合入 main，未触碰其他分支）
-- 最终 commit / 推送结果：见 `IDU_Git_Publish_Report.md`。
+- 代码 commit：`b6820a30b038454dd9f212fc70a710746b82188a`（推送已验证）。
+- 推送结果与最终 HEAD：见 `IDU_Git_Publish_Report.md`。
