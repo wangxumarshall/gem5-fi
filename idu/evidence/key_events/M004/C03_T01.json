@@ -1,0 +1,143 @@
+{
+  "model": "M004",
+  "context": "C03",
+  "timing": "T01",
+  "ordinal": 1,
+  "fault_parsed": {
+    "result": 470
+  },
+  "control_parsed": {
+    "result": 470
+  },
+  "expected_fault_result": 470,
+  "terminal": "SERIALIZATION_DELAY_ONLY",
+  "terminal_evidence": {
+    "fault_result": 470,
+    "control_result": 470,
+    "older_rob_at_stall_enter": 9,
+    "stall_duration_ticks": 69500
+  },
+  "inject": {
+    "event_id": 4,
+    "parent_event_id": 3,
+    "type": "inject",
+    "model": "M004",
+    "context": "C03",
+    "timing": "T01",
+    "sample": "M004-C03-T01",
+    "tick": 306500,
+    "pc": 4194856,
+    "seq": 78,
+    "raw_word": 2332819818,
+    "ordinal": 1,
+    "serialize_before_before": false,
+    "serialize_before_after": true,
+    "older_rob_entries": 9,
+    "rob_empty": false
+  },
+  "target_retired": true,
+  "squash": [],
+  "overwrites": 0,
+  "rename_rat": [],
+  "rename_target": [
+    {
+      "event_id": 8,
+      "parent_event_id": 4,
+      "type": "rename_target",
+      "model": "M004",
+      "context": "C03",
+      "timing": "T01",
+      "sample": "M004-C03-T01",
+      "tick": 376500,
+      "pc": 4194856,
+      "seq": 78,
+      "raw_word": 2332819818,
+      "num_src": 2,
+      "num_dst": 1,
+      "src0_arch": 12,
+      "src0_phys": 80,
+      "src0_value": 7,
+      "src1_arch": 11,
+      "src1_phys": 79,
+      "src1_value": 80,
+      "dst0_arch": 10,
+      "dst0_phys": 88,
+      "decode_serialize_flag": true,
+      "rename_received_flag": true
+    }
+  ],
+  "target_retire": [
+    {
+      "event_id": 10,
+      "parent_event_id": 4,
+      "type": "retire",
+      "model": "M004",
+      "context": "C03",
+      "timing": "T01",
+      "sample": "M004-C03-T01",
+      "tick": 379500,
+      "pc": 4194856,
+      "seq": 78,
+      "raw_word": 2332819818,
+      "num_src": 2,
+      "num_dst": 1,
+      "src0_arch": 12,
+      "src0_phys": 80,
+      "src0_value": 7,
+      "src1_arch": 11,
+      "src1_phys": 79,
+      "src1_value": 80,
+      "dst0_arch": 10,
+      "dst0_phys": 88,
+      "dst0_value": 87,
+      "retired": true,
+      "is_target": true
+    }
+  ],
+  "uops": [],
+  "uop_retires": [],
+  "macro": [],
+  "stall_enter": [
+    {
+      "event_id": 5,
+      "parent_event_id": 4,
+      "type": "rename_serialize_enter",
+      "model": "M004",
+      "context": "C03",
+      "timing": "T01",
+      "sample": "M004-C03-T01",
+      "tick": 307000,
+      "pc": 4194856,
+      "seq": 78,
+      "raw_word": 2332819818,
+      "rename_state": "SerializeStall",
+      "older_rob_entries": 9,
+      "rob_empty": false,
+      "serialize_before_flag": true,
+      "temporary": true
+    }
+  ],
+  "stall_exit": [
+    {
+      "event_id": 6,
+      "parent_event_id": 4,
+      "type": "rename_serialize_exit",
+      "model": "M004",
+      "context": "C03",
+      "timing": "T01",
+      "sample": "M004-C03-T01",
+      "tick": 376500,
+      "pc": 4194856,
+      "seq": 78,
+      "raw_word": 2332819818,
+      "rename_state": "Unblocking",
+      "release_tick": 376500,
+      "stall_duration_ticks": 69500,
+      "rob_empty": true
+    }
+  ],
+  "commit_fault": [],
+  "trap_taken": [],
+  "consumer_first": [],
+  "consumer_retire_first": []
+}

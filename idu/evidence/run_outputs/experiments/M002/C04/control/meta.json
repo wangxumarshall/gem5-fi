@@ -1,0 +1,130 @@
+{
+  "phase": "experiments",
+  "model": "M002",
+  "run_model": "M002",
+  "context": "C04",
+  "timing": null,
+  "role": "control",
+  "ordinal": 0,
+  "mutation": false,
+  "platform": "SE",
+  "binary": "/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_src_desc",
+  "binary_sha256": "f0216564902eae0356a323005a8898c556511d1e4cb91b79a1c24eb653ef3fe9",
+  "target_pc": 4194812,
+  "cmd": [
+    "/home/sdc/gem5-fi-IDU/idu/gem5/build/ARM/gem5.opt",
+    "--outdir=/home/sdc/gem5-fi-IDU/idu/experiments/M002/C04/control",
+    "/home/sdc/gem5-fi-IDU/idu/configs/se/idu_5x3.py",
+    "--cmd=/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_src_desc",
+    "--args=C04",
+    "--model=M002",
+    "--sample-run-id=M002-C04-COUNT",
+    "--context=C04",
+    "--timing=COUNT",
+    "--target-ordinal=0",
+    "--target-pc=0x4001fc",
+    "--trace-file=/home/sdc/gem5-fi-IDU/idu/experiments/M002/C04/control/trace.jsonl"
+  ],
+  "exit_code": 0,
+  "timed_out": false,
+  "elapsed_s": 2.12,
+  "parsed": {
+    "result": 315
+  },
+  "trace_summary": {
+    "n_events": 21,
+    "n_eligible": 5,
+    "eligible_ordinals": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "eligible_pcs": [
+      "0x4001fc",
+      "0x4001fc",
+      "0x4001fc",
+      "0x4001fc",
+      "0x4001fc"
+    ],
+    "n_qualified": 5,
+    "qualified": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 46,
+        "pc": "0x4001fc",
+        "event_id": 4
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 99,
+        "pc": "0x4001fc",
+        "event_id": 8
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 144,
+        "pc": "0x4001fc",
+        "event_id": 12
+      },
+      {
+        "eligible_ordinal": 4,
+        "seq": 189,
+        "pc": "0x4001fc",
+        "event_id": 16
+      },
+      {
+        "eligible_ordinal": 5,
+        "seq": 234,
+        "pc": "0x4001fc",
+        "event_id": 20
+      }
+    ],
+    "n_retired_eligible": 5,
+    "retired_eligible": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 46,
+        "pc": "0x4001fc",
+        "event_id": 5
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 99,
+        "pc": "0x4001fc",
+        "event_id": 9
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 144,
+        "pc": "0x4001fc",
+        "event_id": 13
+      },
+      {
+        "eligible_ordinal": 4,
+        "seq": 189,
+        "pc": "0x4001fc",
+        "event_id": 17
+      },
+      {
+        "eligible_ordinal": 5,
+        "seq": 234,
+        "pc": "0x4001fc",
+        "event_id": 21
+      }
+    ],
+    "n_publish_eligible": 0,
+    "publish_eligible": [],
+    "n_inject": 0,
+    "inject": [],
+    "event_types": {
+      "run_start": 1,
+      "eligible": 5,
+      "eligible_built": 5,
+      "eligible_qualified": 5,
+      "eligible_retired": 5
+    }
+  },
+  "utc": "2026-12-11T08:59:04Z"
+}

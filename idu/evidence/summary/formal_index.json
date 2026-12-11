@@ -1,0 +1,2712 @@
+[
+  {
+    "model": "M001",
+    "context": "C01",
+    "timing": "T01",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C01/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 145
+    },
+    "fault_n_eligible": 6,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 6,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 145,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 145,
+      "control_result": 155,
+      "consumers": 51
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C01",
+    "timing": "T02",
+    "ordinal": 4,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C01/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 145
+    },
+    "fault_n_eligible": 6,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 6,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 145,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 145,
+      "control_result": 155,
+      "consumers": 130
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C01",
+    "timing": "T03",
+    "ordinal": 6,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C01/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 145
+    },
+    "fault_n_eligible": 6,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 6,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 145,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 145,
+      "control_result": 155,
+      "consumers": 133
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C02",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C02/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 327718
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 327720
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 327720,
+    "expected_fault_result": 327718,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 327718,
+      "control_result": 327720,
+      "consumers": 51
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C02",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C02/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 327718
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 327720
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 327720,
+    "expected_fault_result": 327718,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 327718,
+      "control_result": 327720,
+      "consumers": 130
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C02",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C02/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 327718
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 327720
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 327720,
+    "expected_fault_result": 327718,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 327718,
+      "control_result": 327720,
+      "consumers": 133
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C03",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C03/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 155
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 155,
+    "oracle_matches_expected": true,
+    "terminal": "ACTIVATED_MASKED",
+    "terminal_evidence": {
+      "fault_result": 155,
+      "control_result": 155,
+      "overwrite_events": 1
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C03",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C03/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 155
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 155,
+    "oracle_matches_expected": true,
+    "terminal": "ACTIVATED_MASKED",
+    "terminal_evidence": {
+      "fault_result": 155,
+      "control_result": 155,
+      "overwrite_events": 1
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C03",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C03/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 155
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 155,
+    "oracle_matches_expected": true,
+    "terminal": "ACTIVATED_MASKED",
+    "terminal_evidence": {
+      "fault_result": 155,
+      "control_result": 155,
+      "overwrite_events": 1
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C04",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C04/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 145
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 145,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 145,
+      "control_result": 155,
+      "consumers": 16
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C04",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C04/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 145
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 145,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 145,
+      "control_result": 155,
+      "consumers": 34
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C04",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C04/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 145
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 145,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 145,
+      "control_result": 155,
+      "consumers": 84
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C05",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C05/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 145
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 145,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 145,
+      "control_result": 155,
+      "consumers": 73
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C05",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C05/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 145
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 145,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 145,
+      "control_result": 155,
+      "consumers": 143
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M001",
+    "context": "C05",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C05/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 145
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M001/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 155
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 155,
+    "expected_fault_result": 145,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 145,
+      "control_result": 155,
+      "consumers": 135
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C01",
+    "timing": "T01",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C01/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 123
+    },
+    "fault_n_eligible": 6,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 105
+    },
+    "control_n_eligible": 6,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 105,
+    "expected_fault_result": 123,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 123,
+      "control_result": 105,
+      "consumers": 53
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C01",
+    "timing": "T02",
+    "ordinal": 4,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C01/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 123
+    },
+    "fault_n_eligible": 6,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 105
+    },
+    "control_n_eligible": 6,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 105,
+    "expected_fault_result": 123,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 123,
+      "control_result": 105,
+      "consumers": 136
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C01",
+    "timing": "T03",
+    "ordinal": 6,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C01/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 123
+    },
+    "fault_n_eligible": 6,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 105
+    },
+    "control_n_eligible": 6,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 105,
+    "expected_fault_result": 123,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 123,
+      "control_result": 105,
+      "consumers": 144
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C02",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C02/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 240
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 205
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 205,
+    "expected_fault_result": 240,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 240,
+      "control_result": 205,
+      "consumers": 57
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C02",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C02/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 240
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 205
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 205,
+    "expected_fault_result": 240,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 240,
+      "control_result": 205,
+      "consumers": 147
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C02",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C02/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 240
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 205
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 205,
+    "expected_fault_result": 240,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 240,
+      "control_result": 205,
+      "consumers": 155
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C03",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C03/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 105
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 105
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 105,
+    "expected_fault_result": 105,
+    "oracle_matches_expected": true,
+    "terminal": "ACTIVATED_MASKED",
+    "terminal_evidence": {
+      "fault_result": 105,
+      "control_result": 105,
+      "overwrite_events": 1
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C03",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C03/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 105
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 105
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 105,
+    "expected_fault_result": 105,
+    "oracle_matches_expected": true,
+    "terminal": "ACTIVATED_MASKED",
+    "terminal_evidence": {
+      "fault_result": 105,
+      "control_result": 105,
+      "overwrite_events": 1
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C03",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C03/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 105
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 105
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 105,
+    "expected_fault_result": 105,
+    "oracle_matches_expected": true,
+    "terminal": "ACTIVATED_MASKED",
+    "terminal_evidence": {
+      "fault_result": 105,
+      "control_result": 105,
+      "overwrite_events": 1
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C04",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C04/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 282
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 315
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 315,
+    "expected_fault_result": 282,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 282,
+      "control_result": 315,
+      "consumers": 18
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C04",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C04/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 282
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 315
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 315,
+    "expected_fault_result": 282,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 282,
+      "control_result": 315,
+      "consumers": 55
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C04",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C04/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 282
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 315
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 315,
+    "expected_fault_result": 282,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 282,
+      "control_result": 315,
+      "consumers": 134
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C05",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C05/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 331
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 315
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 315,
+    "expected_fault_result": 331,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 331,
+      "control_result": 315,
+      "consumers": 61
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C05",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C05/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 331
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 315
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 315,
+    "expected_fault_result": 331,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 331,
+      "control_result": 315,
+      "consumers": 138
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M002",
+    "context": "C05",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C05/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 331
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M002/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 315
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 315,
+    "expected_fault_result": 331,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 331,
+      "control_result": 315,
+      "consumers": 145
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C01",
+    "timing": "T01",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C01/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 88
+    },
+    "fault_n_eligible": 6,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 80
+    },
+    "control_n_eligible": 6,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 80,
+    "expected_fault_result": 88,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 88,
+      "control_result": 80,
+      "consumers": 49
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C01",
+    "timing": "T02",
+    "ordinal": 4,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C01/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 88
+    },
+    "fault_n_eligible": 6,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 80
+    },
+    "control_n_eligible": 6,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 80,
+    "expected_fault_result": 88,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 88,
+      "control_result": 80,
+      "consumers": 124
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C01",
+    "timing": "T03",
+    "ordinal": 6,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C01/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 88
+    },
+    "fault_n_eligible": 6,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 80
+    },
+    "control_n_eligible": 6,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 80,
+    "expected_fault_result": 88,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 88,
+      "control_result": 80,
+      "consumers": 128
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C02",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C02/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 168
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 160
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 160,
+    "expected_fault_result": 168,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 168,
+      "control_result": 160,
+      "consumers": 61
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C02",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C02/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 168
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 160
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 160,
+    "expected_fault_result": 168,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 168,
+      "control_result": 160,
+      "consumers": 158
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C02",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C02/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 168
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 160
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 160,
+    "expected_fault_result": 168,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 168,
+      "control_result": 160,
+      "consumers": 166
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C03",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C03/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 0
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 0
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 0,
+    "expected_fault_result": 0,
+    "oracle_matches_expected": true,
+    "terminal": "ACTIVATED_MASKED",
+    "terminal_evidence": {
+      "fault_result": 0,
+      "control_result": 0,
+      "overwrite_events": 1
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C03",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C03/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 0
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 0
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 0,
+    "expected_fault_result": 0,
+    "oracle_matches_expected": true,
+    "terminal": "ACTIVATED_MASKED",
+    "terminal_evidence": {
+      "fault_result": 0,
+      "control_result": 0,
+      "overwrite_events": 1
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C03",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C03/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 0
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 0
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 0,
+    "expected_fault_result": 0,
+    "oracle_matches_expected": true,
+    "terminal": "ACTIVATED_MASKED",
+    "terminal_evidence": {
+      "fault_result": 0,
+      "control_result": 0,
+      "overwrite_events": 1
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C04",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C04/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 661
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 645
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 645,
+    "expected_fault_result": 661,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 661,
+      "control_result": 645,
+      "consumers": 19
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C04",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C04/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 661
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 645
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 645,
+    "expected_fault_result": 661,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 661,
+      "control_result": 645,
+      "consumers": 55
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C04",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C04/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 661
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 645
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 645,
+    "expected_fault_result": 661,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 661,
+      "control_result": 645,
+      "consumers": 122
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C05",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C05/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 18446744073709551464
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 18446744073709551456
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 18446744073709551456,
+    "expected_fault_result": 18446744073709551464,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 18446744073709551464,
+      "control_result": 18446744073709551456,
+      "consumers": 9
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C05",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C05/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 18446744073709551464
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 18446744073709551456
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 18446744073709551456,
+    "expected_fault_result": 18446744073709551464,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 18446744073709551464,
+      "control_result": 18446744073709551456,
+      "consumers": 9
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M003",
+    "context": "C05",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C05/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 18446744073709551464
+    },
+    "fault_n_eligible": 5,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 5,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M003/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 18446744073709551456
+    },
+    "control_n_eligible": 5,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 5,
+    "control_n_inject": 0,
+    "expected_golden_result": 18446744073709551456,
+    "expected_fault_result": 18446744073709551464,
+    "oracle_matches_expected": true,
+    "terminal": "SDC",
+    "terminal_evidence": {
+      "fault_result": 18446744073709551464,
+      "control_result": 18446744073709551456,
+      "consumers": 161
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C01",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C01/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 185
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 3,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 185
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 4,
+    "control_n_retired_eligible": 4,
+    "control_n_inject": 0,
+    "expected_golden_result": 185,
+    "expected_fault_result": 185,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 185,
+      "control_result": 185,
+      "older_rob_at_stall_enter": 18,
+      "stall_duration_ticks": 69000
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C01",
+    "timing": "T02",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C01/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 185
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 3,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 185
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 4,
+    "control_n_retired_eligible": 4,
+    "control_n_inject": 0,
+    "expected_golden_result": 185,
+    "expected_fault_result": 185,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 185,
+      "control_result": 185,
+      "older_rob_at_stall_enter": 56,
+      "stall_duration_ticks": 68000
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C01",
+    "timing": "T03",
+    "ordinal": 4,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C01/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 185
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 4,
+    "fault_n_retired_eligible": 4,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 185
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 4,
+    "control_n_retired_eligible": 4,
+    "control_n_inject": 0,
+    "expected_golden_result": 185,
+    "expected_fault_result": 185,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 185,
+      "control_result": 185,
+      "older_rob_at_stall_enter": 132,
+      "stall_duration_ticks": 68000
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C02",
+    "timing": "T01",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C02/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 230
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 16,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 230
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 16,
+    "control_n_retired_eligible": 2,
+    "control_n_inject": 0,
+    "expected_golden_result": 230,
+    "expected_fault_result": 230,
+    "oracle_matches_expected": true,
+    "terminal": "SQUASHED",
+    "terminal_evidence": {},
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C02",
+    "timing": "T02",
+    "ordinal": 9,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C02/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 230
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 16,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 230
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 16,
+    "control_n_retired_eligible": 2,
+    "control_n_inject": 0,
+    "expected_golden_result": 230,
+    "expected_fault_result": 230,
+    "oracle_matches_expected": true,
+    "terminal": "SQUASHED",
+    "terminal_evidence": {},
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C02",
+    "timing": "T03",
+    "ordinal": 17,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C02/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 230
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 15,
+    "fault_n_retired_eligible": 1,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 230
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 16,
+    "control_n_retired_eligible": 2,
+    "control_n_inject": 0,
+    "expected_golden_result": 230,
+    "expected_fault_result": 230,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 230,
+      "control_result": 230,
+      "older_rob_at_stall_enter": 86,
+      "stall_duration_ticks": 70000
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C03",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C03/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 470
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 3,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 470
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 4,
+    "control_n_retired_eligible": 4,
+    "control_n_inject": 0,
+    "expected_golden_result": 470,
+    "expected_fault_result": 470,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 470,
+      "control_result": 470,
+      "older_rob_at_stall_enter": 9,
+      "stall_duration_ticks": 69500
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C03",
+    "timing": "T02",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C03/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 470
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 3,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 470
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 4,
+    "control_n_retired_eligible": 4,
+    "control_n_inject": 0,
+    "expected_golden_result": 470,
+    "expected_fault_result": 470,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 470,
+      "control_result": 470,
+      "older_rob_at_stall_enter": 24,
+      "stall_duration_ticks": 69000
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C03",
+    "timing": "T03",
+    "ordinal": 4,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C03/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 470
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 4,
+    "fault_n_retired_eligible": 4,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 470
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 4,
+    "control_n_retired_eligible": 4,
+    "control_n_inject": 0,
+    "expected_golden_result": 470,
+    "expected_fault_result": 470,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 470,
+      "control_result": 470,
+      "older_rob_at_stall_enter": 54,
+      "stall_duration_ticks": 69000
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C04",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C04/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 325
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 4,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 325
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 2,
+    "control_n_inject": 0,
+    "expected_golden_result": 325,
+    "expected_fault_result": 325,
+    "oracle_matches_expected": true,
+    "terminal": "SQUASHED",
+    "terminal_evidence": {},
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C04",
+    "timing": "T02",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C04/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 325
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 4,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 325
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 2,
+    "control_n_inject": 0,
+    "expected_golden_result": 325,
+    "expected_fault_result": 325,
+    "oracle_matches_expected": true,
+    "terminal": "SQUASHED",
+    "terminal_evidence": {},
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C04",
+    "timing": "T03",
+    "ordinal": 5,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C04/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 325
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 5,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 325
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 5,
+    "control_n_retired_eligible": 2,
+    "control_n_inject": 0,
+    "expected_golden_result": 325,
+    "expected_fault_result": 325,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 325,
+      "control_result": 325,
+      "older_rob_at_stall_enter": 70,
+      "stall_duration_ticks": 63000
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C05",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C05/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 625
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 3,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 625
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 4,
+    "control_n_retired_eligible": 4,
+    "control_n_inject": 0,
+    "expected_golden_result": 625,
+    "expected_fault_result": 625,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 625,
+      "control_result": 625,
+      "older_rob_at_stall_enter": 35,
+      "stall_duration_ticks": 69500
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C05",
+    "timing": "T02",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C05/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 625
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 3,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 625
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 4,
+    "control_n_retired_eligible": 4,
+    "control_n_inject": 0,
+    "expected_golden_result": 625,
+    "expected_fault_result": 625,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 625,
+      "control_result": 625,
+      "older_rob_at_stall_enter": 75,
+      "stall_duration_ticks": 68000
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M004",
+    "context": "C05",
+    "timing": "T03",
+    "ordinal": 4,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C05/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "result": 625
+    },
+    "fault_n_eligible": 0,
+    "fault_n_qualified": 4,
+    "fault_n_retired_eligible": 4,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M004/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "result": 625
+    },
+    "control_n_eligible": 0,
+    "control_n_qualified": 4,
+    "control_n_retired_eligible": 4,
+    "control_n_inject": 0,
+    "expected_golden_result": 625,
+    "expected_fault_result": 625,
+    "oracle_matches_expected": true,
+    "terminal": "SERIALIZATION_DELAY_ONLY",
+    "terminal_evidence": {
+      "fault_result": 625,
+      "control_result": 625,
+      "older_rob_at_stall_enter": 155,
+      "stall_duration_ticks": 68000
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C01",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C01/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489760,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489760
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C01",
+    "timing": "T02",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C01/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489760,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489760
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C01",
+    "timing": "T03",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C01/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489760,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C01/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489760
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C02",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C02/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C02",
+    "timing": "T02",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C02/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C02",
+    "timing": "T03",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C02/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C02/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C03",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C03/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489776,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489776
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C03",
+    "timing": "T02",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C03/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489776,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489776
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C03",
+    "timing": "T03",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C03/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489776,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C03/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489776
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C04",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C04/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C04",
+    "timing": "T02",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C04/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C04",
+    "timing": "T03",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C04/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780,
+      "spsr": 5,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C04/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489780
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C05",
+    "timing": "T01",
+    "ordinal": 1,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C05/T01/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489772,
+      "spsr": 1610612741,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489772
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C05",
+    "timing": "T02",
+    "ordinal": 2,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C05/T02/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489772,
+      "spsr": 1610612741,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489772
+    },
+    "status": "RUN"
+  },
+  {
+    "model": "M005",
+    "context": "C05",
+    "timing": "T03",
+    "ordinal": 3,
+    "fault_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C05/T03/fault",
+    "fault_exit": 0,
+    "fault_parsed": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489772,
+      "spsr": 1610612741,
+      "has_end": true
+    },
+    "fault_n_eligible": 3,
+    "fault_n_qualified": 3,
+    "fault_n_retired_eligible": 2,
+    "fault_n_inject": 1,
+    "control_dir": "/home/sdc/gem5-fi-IDU/idu/experiments/M005/C05/control",
+    "control_exit": 0,
+    "control_parsed": {
+      "handler_count": 0,
+      "continuation_count": 3,
+      "esr": 0,
+      "elr": 0,
+      "spsr": 0,
+      "has_end": true
+    },
+    "control_n_eligible": 3,
+    "control_n_qualified": 3,
+    "control_n_retired_eligible": 3,
+    "control_n_inject": 0,
+    "expected_golden_result": null,
+    "expected_fault_result": null,
+    "oracle_matches_expected": null,
+    "terminal": "DETECTED_CONTAINED",
+    "terminal_evidence": {
+      "handler_count": 1,
+      "continuation_count": 3,
+      "esr": 33554432,
+      "elr": 2147489772
+    },
+    "status": "RUN"
+  }
+]

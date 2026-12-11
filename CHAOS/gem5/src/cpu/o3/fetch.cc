@@ -53,6 +53,7 @@
 #include "cpu/base.hh"
 #include "cpu/exetrace.hh"
 #include "cpu/nop_static_inst.hh"
+#include "cpu/o3/CHAOSIDU/CHAOSIDUFI.hh"  // IDU 5-model injector
 #include "cpu/o3/cpu.hh"
 #include "cpu/o3/dyn_inst.hh"
 #include "cpu/o3/limits.hh"
@@ -1245,6 +1246,16 @@ Fetch::fetch(bool &status_change)
                 if (dec_ptr->instReady()) {
                     staticInst = dec_ptr->decode(this_pc);
 
+                    // CHAOS IDU (M001-M003, M005): directed single-shot
+                    // decode-product mutation on a PRIVATE object.
+                    if (cpu->chaosIDU) {
+                        StaticInstPtr idu_repl =
+                            cpu->chaosIDU->maybeInject(
+                                staticInst, decoder[tid], this_pc.instAddr());
+                        if (idu_repl)
+                            staticInst = idu_repl;
+                    }
+
                     // Increment stat of fetched instructions.
                     cpu->fetchStats[tid]->numInsts++;
 
@@ -1275,6 +1286,11 @@ Fetch::fetch(bool &status_change)
 
             DynInstPtr instruction = buildInst(
                     tid, staticInst, curMacroop, this_pc, *next_pc, true);
+
+            // CHAOS IDU: join the real DynInst seqNum to the injection and
+            // enumerate macroop microops.
+            if (cpu->chaosIDU)
+                cpu->chaosIDU->noteBuildInst(instruction.get());
 
             ppFetch->notify(instruction);
             numInst++;

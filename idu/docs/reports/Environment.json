@@ -1,0 +1,29 @@
+{
+  "date": "2026-12-10",
+  "host": "cathelper-k8s-worker2",
+  "kernel": "5.10.0-60.139.0.166.oe2203.aarch64",
+  "machine": "aarch64",
+  "python": "3.8.18 (default, Nov 13 2024, 10:36:42) \n[GCC 7.3.0]",
+  "repo_head": "f104bd830ddb892c20b54047b5e820ebe9430a73",
+  "repo_subject": "Merge pull request #63 from wangxumarshall/feat/sve-se-prctl-stub-2026-10-28",
+  "target_base_commit_claim": "226778cf7d71e5cd47c8153fe7ef4eeabf82b858",
+  "gem5_binary": "/home/sdc/gem5-fi-IDU/idu/gem5/build/ARM/gem5.opt",
+  "gem5_binary_sha256": "c6600c0e189198a9d806ca1a01d6e5446ecee8cb992d5ba3fcb6c99511857fc0",
+  "gem5_build_cmd": "PYTHON_CONFIG=/opt/python3.11/bin/python3.11-config PATH=/opt/python3.11/bin:$PATH scons build/ARM/gem5.opt -j64",
+  "workloads": {
+    "idu_add_leaf": "d08958064a760398500ff5453ccda7d606b8e92012106f22155ab0420f53f269",
+    "idu_false_unknown_C01": "0adacec6c15baf6b257b80e96c286a291c45604e30b2cdcf2227325f130d4a87",
+    "idu_false_unknown_C02": "a3e1d709f0e87f7b8f6d97b448a141342be90209d3ede65b3cfc999f41bcc201",
+    "idu_false_unknown_C03": "bb4947af92acb807d061ada3c0da96f466e012ebde610d5aa4814b8d8b13821c",
+    "idu_false_unknown_C04": "922d84f3ae922057b434ce5c79bb30b1d029162b946effbd63cee5bbe47ad075",
+    "idu_false_unknown_C05": "95e6cc8ca0872612729d944646339f84051e56fcd542651b5b711186b0855bff",
+    "idu_ldp_wb": "3aed53ee51077942fca731ffe1d0115dbb57258449fbbd52d170571e84332183",
+    "idu_serialize": "573c34a3d5b1c1d72e6af5542b48f257c7431b824a777573a1b261621c629e9c",
+    "idu_src_desc": "f0216564902eae0356a323005a8898c556511d1e4cb91b79a1c24eb653ef3fe9"
+  },
+  "configs": {
+    "configs/se/idu_5x3.py": "ed0683efc88eab9d2e4bc0dd998c5d2a99eccbeb3e4ee530acf84969e3b28f68",
+    "gem5/configs/example/arm/idu_m005_fs.py": "8f76b441577cf65e0fb4bfc3f07779120cb37b2d38425558739a3e544b455fd7"
+  },
+  "excel_sha256": "f34d8fa6c8f2318598ef9869e8a3c5e8093f4eae9e61647b1cafcbe18da34ac8"
+}

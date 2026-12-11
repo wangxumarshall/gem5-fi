@@ -1,0 +1,85 @@
+{
+  "model": "M004",
+  "context": "C02",
+  "timing": "T02",
+  "ordinal": 9,
+  "fault_parsed": {
+    "result": 230
+  },
+  "control_parsed": {
+    "result": 230
+  },
+  "expected_fault_result": 230,
+  "terminal": "SQUASHED",
+  "terminal_evidence": {},
+  "inject": {
+    "event_id": 36,
+    "parent_event_id": 35,
+    "type": "inject",
+    "model": "M004",
+    "context": "C02",
+    "timing": "T02",
+    "sample": "M004-C02-T02",
+    "tick": 418500,
+    "pc": 4194780,
+    "seq": 1510,
+    "raw_word": 2332819818,
+    "ordinal": 9,
+    "serialize_before_before": false,
+    "serialize_before_after": true,
+    "older_rob_entries": 31,
+    "rob_empty": false
+  },
+  "target_retired": false,
+  "squash": [
+    {
+      "event_id": 38,
+      "parent_event_id": 36,
+      "type": "squash",
+      "model": "M004",
+      "context": "C02",
+      "timing": "T02",
+      "sample": "M004-C02-T02",
+      "tick": 421500,
+      "pc": 4194780,
+      "seq": 1510,
+      "raw_word": 0,
+      "squash_boundary_seq": 1503,
+      "target_not_retired": true,
+      "after_precise_fault": false,
+      "error_entered_arch_state": false
+    }
+  ],
+  "overwrites": 0,
+  "rename_rat": [],
+  "rename_target": [],
+  "target_retire": [],
+  "uops": [],
+  "uop_retires": [],
+  "macro": [],
+  "stall_enter": [
+    {
+      "event_id": 37,
+      "parent_event_id": 36,
+      "type": "rename_serialize_enter",
+      "model": "M004",
+      "context": "C02",
+      "timing": "T02",
+      "sample": "M004-C02-T02",
+      "tick": 419000,
+      "pc": 4194780,
+      "seq": 1510,
+      "raw_word": 2332819818,
+      "rename_state": "SerializeStall",
+      "older_rob_entries": 31,
+      "rob_empty": false,
+      "serialize_before_flag": true,
+      "temporary": true
+    }
+  ],
+  "stall_exit": [],
+  "commit_fault": [],
+  "trap_taken": [],
+  "consumer_first": [],
+  "consumer_retire_first": []
+}

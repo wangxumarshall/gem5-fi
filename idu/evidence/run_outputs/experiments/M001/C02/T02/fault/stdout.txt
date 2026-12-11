@@ -1,0 +1,12 @@
+Global frequency set at 1000000000000 ticks per second
+gem5 Simulator System.  https://www.gem5.org
+gem5 is copyrighted software; use the --copyright option for details.
+
+gem5 version 25.1.0.1
+gem5 compiled Dec 11 2026 16:48:04
+gem5 started Dec 11 2026 16:58:01
+gem5 executing on cathelper-k8s-worker2, pid 1042176
+command line: /home/sdc/gem5-fi-IDU/idu/gem5/build/ARM/gem5.opt --outdir=/home/sdc/gem5-fi-IDU/idu/experiments/M001/C02/T02/fault /home/sdc/gem5-fi-IDU/idu/configs/se/idu_5x3.py --cmd=/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_add_leaf --args=C02 --model=M001 --sample-run-id=M001-C02-T02 --context=C02 --timing=T02 --target-ordinal=3 --target-pc=0x40018c --mutation --trace-file=/home/sdc/gem5-fi-IDU/idu/experiments/M001/C02/T02/fault/trace.jsonl
+
+info: Standard input is not a terminal, disabling listeners.
+RESULT=0x0000000000050026

@@ -1,0 +1,177 @@
+{
+  "phase": "experiments",
+  "model": "M001",
+  "run_model": "M001",
+  "context": "C03",
+  "timing": "T01",
+  "role": "fault",
+  "ordinal": 1,
+  "mutation": true,
+  "platform": "SE",
+  "binary": "/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_add_leaf",
+  "binary_sha256": "d08958064a760398500ff5453ccda7d606b8e92012106f22155ab0420f53f269",
+  "target_pc": 4194744,
+  "cmd": [
+    "/home/sdc/gem5-fi-IDU/idu/gem5/build/ARM/gem5.opt",
+    "--outdir=/home/sdc/gem5-fi-IDU/idu/experiments/M001/C03/T01/fault",
+    "/home/sdc/gem5-fi-IDU/idu/configs/se/idu_5x3.py",
+    "--cmd=/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_add_leaf",
+    "--args=C03",
+    "--model=M001",
+    "--sample-run-id=M001-C03-T01",
+    "--context=C03",
+    "--timing=T01",
+    "--target-ordinal=1",
+    "--target-pc=0x4001b8",
+    "--mutation",
+    "--trace-file=/home/sdc/gem5-fi-IDU/idu/experiments/M001/C03/T01/fault/trace.jsonl"
+  ],
+  "exit_code": 0,
+  "timed_out": false,
+  "elapsed_s": 2.37,
+  "parsed": {
+    "result": 155
+  },
+  "trace_summary": {
+    "n_events": 26,
+    "n_eligible": 5,
+    "eligible_ordinals": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "eligible_pcs": [
+      "0x4001b8",
+      "0x4001b8",
+      "0x4001b8",
+      "0x4001b8",
+      "0x4001b8"
+    ],
+    "n_qualified": 5,
+    "qualified": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 51,
+        "pc": "0x4001b8",
+        "event_id": 6
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 96,
+        "pc": "0x4001b8",
+        "event_id": 13
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 144,
+        "pc": "0x4001b8",
+        "event_id": 17
+      },
+      {
+        "eligible_ordinal": 4,
+        "seq": 192,
+        "pc": "0x4001b8",
+        "event_id": 21
+      },
+      {
+        "eligible_ordinal": 5,
+        "seq": 240,
+        "pc": "0x4001b8",
+        "event_id": 25
+      }
+    ],
+    "n_retired_eligible": 5,
+    "retired_eligible": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 51,
+        "pc": "0x4001b8",
+        "event_id": 9
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 96,
+        "pc": "0x4001b8",
+        "event_id": 14
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 144,
+        "pc": "0x4001b8",
+        "event_id": 18
+      },
+      {
+        "eligible_ordinal": 4,
+        "seq": 192,
+        "pc": "0x4001b8",
+        "event_id": 22
+      },
+      {
+        "eligible_ordinal": 5,
+        "seq": 240,
+        "pc": "0x4001b8",
+        "event_id": 26
+      }
+    ],
+    "n_publish_eligible": 0,
+    "publish_eligible": [],
+    "n_inject": 1,
+    "inject": [
+      {
+        "event_id": 3,
+        "parent_event_id": 2,
+        "type": "inject",
+        "model": "M001",
+        "context": "C03",
+        "timing": "T01",
+        "sample": "M001-C03-T01",
+        "tick": 197500,
+        "pc": 4194744,
+        "seq": 0,
+        "raw_word": 2332819818,
+        "normal_leaf": "add",
+        "cache_bypassed": true,
+        "construction": "direct_ctor",
+        "decoded_leaf": "AddXSReg",
+        "cc_form": false,
+        "nzcv_write": false,
+        "rd": 10,
+        "rn": 11,
+        "rm": 12,
+        "shift_amt": 0,
+        "shift_type": 0,
+        "sf": 1,
+        "s_bit": 0,
+        "actual_leaf": "sub",
+        "orig_inst_ptr": 944987184,
+        "repl_inst_ptr": 945088864,
+        "op_class": 1,
+        "orig_op_class": 1,
+        "num_src": 2,
+        "num_dst": 1,
+        "src_arch": [
+          12,
+          11
+        ],
+        "dst_arch": [
+          10
+        ]
+      }
+    ],
+    "event_types": {
+      "run_start": 1,
+      "eligible": 5,
+      "inject": 1,
+      "eligible_built": 5,
+      "inst_built": 1,
+      "eligible_qualified": 5,
+      "rename_target": 1,
+      "overwrite_waw": 1,
+      "eligible_retired": 5,
+      "retire": 1
+    }
+  },
+  "utc": "2026-12-11T08:58:10Z"
+}

@@ -1,0 +1,171 @@
+{
+  "phase": "experiments",
+  "model": "M003",
+  "run_model": "M003",
+  "context": "C05",
+  "timing": "T01",
+  "role": "fault",
+  "ordinal": 1,
+  "mutation": true,
+  "platform": "SE",
+  "binary": "/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_ldp_wb",
+  "binary_sha256": "3aed53ee51077942fca731ffe1d0115dbb57258449fbbd52d170571e84332183",
+  "target_pc": 4194872,
+  "cmd": [
+    "/home/sdc/gem5-fi-IDU/idu/gem5/build/ARM/gem5.opt",
+    "--outdir=/home/sdc/gem5-fi-IDU/idu/experiments/M003/C05/T01/fault",
+    "/home/sdc/gem5-fi-IDU/idu/configs/se/idu_5x3.py",
+    "--cmd=/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_ldp_wb",
+    "--args=C05",
+    "--model=M003",
+    "--sample-run-id=M003-C05-T01",
+    "--context=C05",
+    "--timing=T01",
+    "--target-ordinal=1",
+    "--target-pc=0x400238",
+    "--mutation",
+    "--trace-file=/home/sdc/gem5-fi-IDU/idu/experiments/M003/C05/T01/fault/trace.jsonl"
+  ],
+  "exit_code": 0,
+  "timed_out": false,
+  "elapsed_s": 2.42,
+  "parsed": {
+    "result": 18446744073709551464
+  },
+  "trace_summary": {
+    "n_events": 51,
+    "n_eligible": 5,
+    "eligible_ordinals": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "eligible_pcs": [
+      "0x400238",
+      "0x400238",
+      "0x400238",
+      "0x400238",
+      "0x400238"
+    ],
+    "n_qualified": 5,
+    "qualified": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 50,
+        "pc": "0x400238",
+        "event_id": 9
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 114,
+        "pc": "0x400238",
+        "event_id": 25
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 163,
+        "pc": "0x400238",
+        "event_id": 31
+      },
+      {
+        "eligible_ordinal": 4,
+        "seq": 212,
+        "pc": "0x400238",
+        "event_id": 35
+      },
+      {
+        "eligible_ordinal": 5,
+        "seq": 261,
+        "pc": "0x400238",
+        "event_id": 39
+      }
+    ],
+    "n_retired_eligible": 5,
+    "retired_eligible": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 50,
+        "pc": "0x400238",
+        "event_id": 40
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 114,
+        "pc": "0x400238",
+        "event_id": 46
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 163,
+        "pc": "0x400238",
+        "event_id": 49
+      },
+      {
+        "eligible_ordinal": 4,
+        "seq": 212,
+        "pc": "0x400238",
+        "event_id": 50
+      },
+      {
+        "eligible_ordinal": 5,
+        "seq": 261,
+        "pc": "0x400238",
+        "event_id": 51
+      }
+    ],
+    "n_publish_eligible": 0,
+    "publish_eligible": [],
+    "n_inject": 1,
+    "inject": [
+      {
+        "event_id": 5,
+        "parent_event_id": 2,
+        "type": "inject",
+        "model": "M003",
+        "context": "C05",
+        "timing": "T01",
+        "sample": "M003-C05-T01",
+        "tick": 249000,
+        "pc": 4194872,
+        "seq": 0,
+        "raw_word": 2835229994,
+        "normal_leaf": "ldp",
+        "cache_bypassed": true,
+        "construction": "decodeChaos_private",
+        "mutated_word": 2835262762,
+        "wb_imm_before": -32,
+        "wb_imm_after": -24,
+        "load_pair_unchanged": true,
+        "actual_leaf": "ldp",
+        "orig_inst_ptr": 1173251920,
+        "repl_inst_ptr": 1173400176,
+        "op_class": 1,
+        "orig_op_class": 1,
+        "num_src": 0,
+        "num_dst": 0,
+        "src_arch": [],
+        "dst_arch": []
+      }
+    ],
+    "event_types": {
+      "run_start": 1,
+      "eligible": 5,
+      "normal_macro_structure": 5,
+      "fault_macro_structure": 1,
+      "inject": 1,
+      "eligible_built": 5,
+      "uop_build": 2,
+      "eligible_qualified": 5,
+      "rename_target": 2,
+      "consumer_rename": 9,
+      "overwrite_waw": 3,
+      "eligible_retired": 5,
+      "retire": 1,
+      "target_uop_retire": 1,
+      "consumer_retire": 5
+    }
+  },
+  "utc": "2026-12-11T09:00:05Z"
+}

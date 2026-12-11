@@ -1,0 +1,49 @@
+{
+  "phase": "golden",
+  "model": "M002",
+  "run_model": "NONE",
+  "context": "C02",
+  "timing": null,
+  "role": null,
+  "ordinal": 0,
+  "mutation": false,
+  "platform": "SE",
+  "binary": "/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_src_desc",
+  "binary_sha256": "f0216564902eae0356a323005a8898c556511d1e4cb91b79a1c24eb653ef3fe9",
+  "target_pc": 4194708,
+  "cmd": [
+    "/home/sdc/gem5-fi-IDU/idu/gem5/build/ARM/gem5.opt",
+    "--outdir=/home/sdc/gem5-fi-IDU/idu/golden/M002/C02",
+    "/home/sdc/gem5-fi-IDU/idu/configs/se/idu_5x3.py",
+    "--cmd=/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_src_desc",
+    "--args=C02",
+    "--model=NONE",
+    "--sample-run-id=M002-C02-COUNT",
+    "--context=C02",
+    "--timing=COUNT",
+    "--target-ordinal=0",
+    "--target-pc=0x400194"
+  ],
+  "exit_code": 0,
+  "timed_out": false,
+  "elapsed_s": 2.37,
+  "parsed": {
+    "result": 205
+  },
+  "trace_summary": {
+    "n_events": 0,
+    "n_eligible": 0,
+    "eligible_ordinals": [],
+    "eligible_pcs": [],
+    "n_qualified": 0,
+    "qualified": [],
+    "n_retired_eligible": 0,
+    "retired_eligible": [],
+    "n_publish_eligible": 0,
+    "publish_eligible": [],
+    "n_inject": 0,
+    "inject": [],
+    "event_types": {}
+  },
+  "utc": "2026-12-11T08:55:39Z"
+}

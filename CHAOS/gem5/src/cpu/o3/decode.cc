@@ -44,6 +44,7 @@
 #include "arch/generic/pcstate.hh"
 #include "base/trace.hh"
 #include "cpu/inst_seq.hh"
+#include "cpu/o3/CHAOSIDU/CHAOSIDUFI.hh"  // IDU M004 hook
 #include "cpu/o3/dyn_inst.hh"
 #include "cpu/o3/limits.hh"
 #include "debug/Activity.hh"
@@ -689,6 +690,11 @@ Decode::decodeInsts(ThreadID tid)
         if (inst->numSrcRegs() == 0) {
             inst->setCanIssue();
         }
+
+        // CHAOS IDU (M004): optionally set a temporary SerializeBefore on
+        // the target right before it is published to Rename.
+        if (cpu->chaosIDU)
+            cpu->chaosIDU->maybeSerializeBefore(inst.get());
 
         // This current instruction is valid, so add it into the decode
         // queue.  The next instruction may not be valid, so check to

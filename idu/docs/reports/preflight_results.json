@@ -1,0 +1,887 @@
+{
+  "M001": {
+    "C01": {
+      "golden": {
+        "result": 155
+      },
+      "count_only": {
+        "result": 155
+      },
+      "n_eligible_decode_events": 6,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 2,
+        "T02": 4,
+        "T03": 6
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C02": {
+      "golden": {
+        "result": 327720
+      },
+      "count_only": {
+        "result": 327720
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C03": {
+      "golden": {
+        "result": 155
+      },
+      "count_only": {
+        "result": 155
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C04": {
+      "golden": {
+        "result": 155
+      },
+      "count_only": {
+        "result": 155
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C05": {
+      "golden": {
+        "result": 155
+      },
+      "count_only": {
+        "result": 155
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    }
+  },
+  "M002": {
+    "C01": {
+      "golden": {
+        "result": 105
+      },
+      "count_only": {
+        "result": 105
+      },
+      "n_eligible_decode_events": 6,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 2,
+        "T02": 4,
+        "T03": 6
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C02": {
+      "golden": {
+        "result": 205
+      },
+      "count_only": {
+        "result": 205
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C03": {
+      "golden": {
+        "result": 105
+      },
+      "count_only": {
+        "result": 105
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C04": {
+      "golden": {
+        "result": 315
+      },
+      "count_only": {
+        "result": 315
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C05": {
+      "golden": {
+        "result": 315
+      },
+      "count_only": {
+        "result": 315
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    }
+  },
+  "M003": {
+    "C01": {
+      "golden": {
+        "result": 80
+      },
+      "count_only": {
+        "result": 80
+      },
+      "n_eligible_decode_events": 6,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 2,
+        "T02": 4,
+        "T03": 6
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C02": {
+      "golden": {
+        "result": 160
+      },
+      "count_only": {
+        "result": 160
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C03": {
+      "golden": {
+        "result": 0
+      },
+      "count_only": {
+        "result": 0
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C04": {
+      "golden": {
+        "result": 645
+      },
+      "count_only": {
+        "result": 645
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C05": {
+      "golden": {
+        "result": 18446744073709551456
+      },
+      "count_only": {
+        "result": 18446744073709551456
+      },
+      "n_eligible_decode_events": 5,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    }
+  },
+  "M004": {
+    "C01": {
+      "golden": {
+        "result": 185
+      },
+      "count_only": {
+        "result": 185
+      },
+      "n_eligible_decode_events": 0,
+      "n_qualified": 4,
+      "n_qualified_at_rename": 4,
+      "n_publish_eligible": 4,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 4
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 4
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C02": {
+      "golden": {
+        "result": 230
+      },
+      "count_only": {
+        "result": 230
+      },
+      "n_eligible_decode_events": 0,
+      "n_qualified": 18,
+      "n_qualified_at_rename": 16,
+      "n_publish_eligible": 18,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "ordinal_positions": {
+        "T01": 2,
+        "T02": 9,
+        "T03": 17
+      },
+      "ordinals": {
+        "T01": 2,
+        "T02": 9,
+        "T03": 17
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C03": {
+      "golden": {
+        "result": 470
+      },
+      "count_only": {
+        "result": 470
+      },
+      "n_eligible_decode_events": 0,
+      "n_qualified": 4,
+      "n_qualified_at_rename": 4,
+      "n_publish_eligible": 4,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 4
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 4
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C04": {
+      "golden": {
+        "result": 325
+      },
+      "count_only": {
+        "result": 325
+      },
+      "n_eligible_decode_events": 0,
+      "n_qualified": 5,
+      "n_qualified_at_rename": 5,
+      "n_publish_eligible": 5,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 3,
+        "T03": 5
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C05": {
+      "golden": {
+        "result": 625
+      },
+      "count_only": {
+        "result": 625
+      },
+      "n_eligible_decode_events": 0,
+      "n_qualified": 4,
+      "n_qualified_at_rename": 4,
+      "n_publish_eligible": 4,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 4
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 4
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    }
+  },
+  "M005": {
+    "C01": {
+      "golden": {
+        "handler_count": 0,
+        "continuation_count": 3,
+        "esr": 0,
+        "elr": 0,
+        "spsr": 0,
+        "has_end": true
+      },
+      "count_only": {
+        "handler_count": 0,
+        "continuation_count": 3,
+        "esr": 0,
+        "elr": 0,
+        "spsr": 0,
+        "has_end": true
+      },
+      "n_eligible_decode_events": 3,
+      "n_qualified": 3,
+      "n_qualified_at_rename": 3,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 3
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 3
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C02": {
+      "golden": {
+        "handler_count": 0,
+        "continuation_count": 3,
+        "esr": 0,
+        "elr": 0,
+        "spsr": 0,
+        "has_end": true
+      },
+      "count_only": {
+        "handler_count": 0,
+        "continuation_count": 3,
+        "esr": 0,
+        "elr": 0,
+        "spsr": 0,
+        "has_end": true
+      },
+      "n_eligible_decode_events": 3,
+      "n_qualified": 3,
+      "n_qualified_at_rename": 3,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 3
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 3
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C03": {
+      "golden": {
+        "handler_count": 0,
+        "continuation_count": 3,
+        "esr": 0,
+        "elr": 0,
+        "spsr": 0,
+        "has_end": true
+      },
+      "count_only": {
+        "handler_count": 0,
+        "continuation_count": 3,
+        "esr": 0,
+        "elr": 0,
+        "spsr": 0,
+        "has_end": true
+      },
+      "n_eligible_decode_events": 3,
+      "n_qualified": 3,
+      "n_qualified_at_rename": 3,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 3
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 3
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C04": {
+      "golden": {
+        "handler_count": 0,
+        "continuation_count": 3,
+        "esr": 0,
+        "elr": 0,
+        "spsr": 0,
+        "has_end": true
+      },
+      "count_only": {
+        "handler_count": 0,
+        "continuation_count": 3,
+        "esr": 0,
+        "elr": 0,
+        "spsr": 0,
+        "has_end": true
+      },
+      "n_eligible_decode_events": 3,
+      "n_qualified": 3,
+      "n_qualified_at_rename": 3,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 3
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 3
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    },
+    "C05": {
+      "golden": {
+        "handler_count": 0,
+        "continuation_count": 3,
+        "esr": 0,
+        "elr": 0,
+        "spsr": 0,
+        "has_end": true
+      },
+      "count_only": {
+        "handler_count": 0,
+        "continuation_count": 3,
+        "esr": 0,
+        "elr": 0,
+        "spsr": 0,
+        "has_end": true
+      },
+      "n_eligible_decode_events": 3,
+      "n_qualified": 3,
+      "n_qualified_at_rename": 3,
+      "n_publish_eligible": 0,
+      "qualified_decode_ordinals": [
+        1,
+        2,
+        3
+      ],
+      "ordinal_positions": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 3
+      },
+      "ordinals": {
+        "T01": 1,
+        "T02": 2,
+        "T03": 3
+      },
+      "ordinals_distinct": true,
+      "status": "PASS",
+      "golden_exit": 0,
+      "count_exit": 0
+    }
+  }
+}

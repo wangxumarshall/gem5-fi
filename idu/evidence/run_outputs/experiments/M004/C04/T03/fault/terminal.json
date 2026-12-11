@@ -1,0 +1,9 @@
+{
+  "terminal": "SERIALIZATION_DELAY_ONLY",
+  "evidence": {
+    "fault_result": 325,
+    "control_result": 325,
+    "older_rob_at_stall_enter": 70,
+    "stall_duration_ticks": 63000
+  }
+}

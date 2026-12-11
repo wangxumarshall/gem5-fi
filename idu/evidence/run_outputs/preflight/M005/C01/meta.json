@@ -1,0 +1,109 @@
+{
+  "phase": "preflight",
+  "model": "M005",
+  "run_model": "M005",
+  "context": "C01",
+  "timing": null,
+  "role": null,
+  "ordinal": 0,
+  "mutation": false,
+  "platform": "FS",
+  "binary": "/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_false_unknown_C01",
+  "binary_sha256": "0adacec6c15baf6b257b80e96c286a291c45604e30b2cdcf2227325f130d4a87",
+  "target_pc": 2147489760,
+  "cmd": [
+    "/home/sdc/gem5-fi-IDU/idu/gem5/build/ARM/gem5.opt",
+    "--outdir=/home/sdc/gem5-fi-IDU/idu/preflight/M005/C01",
+    "/home/sdc/gem5-fi-IDU/idu/gem5/configs/example/arm/idu_m005_fs.py",
+    "--kernel=/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_false_unknown_C01",
+    "--cpu=o3",
+    "--mem-size=512MB",
+    "--exit-on-uart-eot",
+    "--model=M005",
+    "--sample-run-id=M005-C01-COUNT",
+    "--context=C01",
+    "--timing=COUNT",
+    "--target_ordinal=0",
+    "--target_pc=0x800017e0",
+    "--trace_file=/home/sdc/gem5-fi-IDU/idu/preflight/M005/C01/trace.jsonl"
+  ],
+  "exit_code": 0,
+  "timed_out": false,
+  "elapsed_s": 3.87,
+  "parsed": {
+    "handler_count": 0,
+    "continuation_count": 3,
+    "esr": 0,
+    "elr": 0,
+    "spsr": 0,
+    "has_end": true
+  },
+  "trace_summary": {
+    "n_events": 13,
+    "n_eligible": 3,
+    "eligible_ordinals": [
+      1,
+      2,
+      3
+    ],
+    "eligible_pcs": [
+      "0x800017e0",
+      "0x800017e0",
+      "0x800017e0"
+    ],
+    "n_qualified": 3,
+    "qualified": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 49,
+        "pc": "0x800017e0",
+        "event_id": 4
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 57,
+        "pc": "0x800017e0",
+        "event_id": 8
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 65,
+        "pc": "0x800017e0",
+        "event_id": 12
+      }
+    ],
+    "n_retired_eligible": 3,
+    "retired_eligible": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 49,
+        "pc": "0x800017e0",
+        "event_id": 5
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 57,
+        "pc": "0x800017e0",
+        "event_id": 9
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 65,
+        "pc": "0x800017e0",
+        "event_id": 13
+      }
+    ],
+    "n_publish_eligible": 0,
+    "publish_eligible": [],
+    "n_inject": 0,
+    "inject": [],
+    "event_types": {
+      "run_start": 1,
+      "eligible": 3,
+      "eligible_built": 3,
+      "eligible_qualified": 3,
+      "eligible_retired": 3
+    }
+  },
+  "utc": "2026-12-11T08:56:51Z"
+}

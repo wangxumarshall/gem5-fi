@@ -1,0 +1,8 @@
+{
+  "terminal": "ACTIVATED_MASKED",
+  "evidence": {
+    "fault_result": 105,
+    "control_result": 105,
+    "overwrite_events": 1
+  }
+}

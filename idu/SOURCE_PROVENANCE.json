@@ -1,0 +1,24 @@
+{
+  "project": "ARM O3 IDU five-model fault injection",
+  "frozen_plan": "inputs/gem5-fi-IDU-Final-Paper-Experiment-Plan.xlsx",
+  "target_base_commit_claim": "226778cf7d71e5cd47c8153fe7ef4eeabf82b858",
+  "experiment_snapshot_commit": "8207c7c6ca1282097e892a0e15e09950d6ce2855",
+  "idu_branch_base": "origin/main f104bd830ddb892c20b54047b5e820ebe9430a73",
+  "models": 5,
+  "contexts": 5,
+  "timings": 3,
+  "fault_runs": 75,
+  "control_runs": 25,
+  "terminal_baseline": {
+    "SDC": 36,
+    "ACTIVATED_MASKED": 9,
+    "SERIALIZATION_DELAY_ONLY": 11,
+    "SQUASHED": 4,
+    "DETECTED_CONTAINED": 15
+  },
+  "notes": [
+    "M001-M004 use ARM SE; M005 uses ARM FS EL1 only.",
+    "Base commit identity is UNOBSERVED in git metadata (squashed import); verified by source anchors.",
+    "Eligible event: retired DynInst for M001/M002/M003/M005; Decode publish with older ROB entry for M004."
+  ]
+}

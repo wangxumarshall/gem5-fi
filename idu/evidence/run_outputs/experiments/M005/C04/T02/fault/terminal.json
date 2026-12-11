@@ -1,0 +1,9 @@
+{
+  "terminal": "DETECTED_CONTAINED",
+  "evidence": {
+    "handler_count": 1,
+    "continuation_count": 3,
+    "esr": 33554432,
+    "elr": 2147489780
+  }
+}

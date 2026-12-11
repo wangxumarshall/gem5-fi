@@ -1,0 +1,139 @@
+{
+  "phase": "experiments",
+  "model": "M005",
+  "run_model": "M005",
+  "context": "C05",
+  "timing": "T01",
+  "role": "fault",
+  "ordinal": 1,
+  "mutation": true,
+  "platform": "FS",
+  "binary": "/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_false_unknown_C05",
+  "binary_sha256": "95e6cc8ca0872612729d944646339f84051e56fcd542651b5b711186b0855bff",
+  "target_pc": 2147489772,
+  "cmd": [
+    "/home/sdc/gem5-fi-IDU/idu/gem5/build/ARM/gem5.opt",
+    "--outdir=/home/sdc/gem5-fi-IDU/idu/experiments/M005/C05/T01/fault",
+    "/home/sdc/gem5-fi-IDU/idu/gem5/configs/example/arm/idu_m005_fs.py",
+    "--kernel=/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_false_unknown_C05",
+    "--cpu=o3",
+    "--mem-size=512MB",
+    "--exit-on-uart-eot",
+    "--model=M005",
+    "--sample-run-id=M005-C05-T01",
+    "--context=C05",
+    "--timing=T01",
+    "--target_ordinal=1",
+    "--target_pc=0x800017ec",
+    "--mutation",
+    "--trace_file=/home/sdc/gem5-fi-IDU/idu/experiments/M005/C05/T01/fault/trace.jsonl"
+  ],
+  "exit_code": 0,
+  "timed_out": false,
+  "elapsed_s": 3.57,
+  "parsed": {
+    "handler_count": 1,
+    "continuation_count": 3,
+    "esr": 33554432,
+    "elr": 2147489772,
+    "spsr": 1610612741,
+    "has_end": true
+  },
+  "trace_summary": {
+    "n_events": 18,
+    "n_eligible": 3,
+    "eligible_ordinals": [
+      1,
+      2,
+      3
+    ],
+    "eligible_pcs": [
+      "0x800017ec",
+      "0x800017ec",
+      "0x800017ec"
+    ],
+    "n_qualified": 3,
+    "qualified": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 52,
+        "pc": "0x800017ec",
+        "event_id": 6
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 93,
+        "pc": "0x800017ec",
+        "event_id": 13
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 105,
+        "pc": "0x800017ec",
+        "event_id": 17
+      }
+    ],
+    "n_retired_eligible": 2,
+    "retired_eligible": [
+      {
+        "eligible_ordinal": 2,
+        "seq": 93,
+        "pc": "0x800017ec",
+        "event_id": 14
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 105,
+        "pc": "0x800017ec",
+        "event_id": 18
+      }
+    ],
+    "n_publish_eligible": 0,
+    "publish_eligible": [],
+    "n_inject": 1,
+    "inject": [
+      {
+        "event_id": 3,
+        "parent_event_id": 2,
+        "type": "inject",
+        "model": "M005",
+        "context": "C05",
+        "timing": "T01",
+        "sample": "M005-C05-T01",
+        "tick": 940000,
+        "pc": 2147489772,
+        "seq": 0,
+        "raw_word": 3573751839,
+        "normal_leaf": "nop",
+        "cache_bypassed": true,
+        "construction": "direct_ctor",
+        "decoded_class": "NOP",
+        "fault_class": "Unknown64",
+        "is_invalid": true,
+        "actual_leaf": "unknown",
+        "orig_inst_ptr": 362693600,
+        "repl_inst_ptr": 360845952,
+        "op_class": 1,
+        "orig_op_class": 1,
+        "num_src": 0,
+        "num_dst": 0,
+        "src_arch": [],
+        "dst_arch": []
+      }
+    ],
+    "event_types": {
+      "run_start": 1,
+      "eligible": 3,
+      "inject": 1,
+      "eligible_built": 3,
+      "inst_built": 1,
+      "eligible_qualified": 3,
+      "rename_target": 1,
+      "commit_fault": 1,
+      "trap_taken": 1,
+      "squash": 1,
+      "eligible_retired": 2
+    }
+  },
+  "utc": "2026-12-11T09:02:06Z"
+}

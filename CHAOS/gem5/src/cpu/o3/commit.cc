@@ -52,6 +52,7 @@
 #include "CHAOSCov/CHAOSCov.hh"
 #include "cpu/checker/cpu.hh"
 #include "cpu/exetrace.hh"
+#include "cpu/o3/CHAOSIDU/CHAOSIDUFI.hh"  // IDU fault/retire hooks
 #include "cpu/o3/cpu.hh"
 #include "cpu/o3/dyn_inst.hh"
 #include "cpu/o3/limits.hh"
@@ -1234,6 +1235,11 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
 
         head_inst->setCompleted();
 
+        // CHAOS IDU (M005): record precise commit-time fault delivery.
+        if (cpu->chaosIDU)
+            cpu->chaosIDU->noteCommitFault(head_inst.get(),
+                                           inst_fault->name());
+
         // If instruction has faulted, let the checker execute it and
         // check if it sees the same fault and control flow.
         if (cpu->checker) {
@@ -1256,6 +1262,10 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
         cpu->trap(inst_fault, tid,
                   head_inst->notAnInst() ? nullStaticInstPtr :
                       head_inst->staticInst);
+
+        // CHAOS IDU (M005): snapshot vector PC + ESR/ELR/VBAR/SPSR.
+        if (cpu->chaosIDU)
+            cpu->chaosIDU->noteTrapTaken(head_inst.get());
 
         // Exit state update mode to avoid accidental updating.
         thread[tid]->noSquashFromTC = false;
@@ -1307,6 +1317,10 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
     // the HTM UID is purely for correctness and debugging purposes
     if (head_inst->isHtmStart())
         iewStage->setLastRetiredHtmUid(tid, head_inst->getHtmTransactionUid());
+
+    // CHAOS IDU: retire evidence for the injected dynamic instance.
+    if (cpu->chaosIDU)
+        cpu->chaosIDU->noteCommitRetire(head_inst.get());
 
     // Finally clear the head ROB entry.
     rob->retireHead(tid);

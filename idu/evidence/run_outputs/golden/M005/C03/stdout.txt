@@ -1,0 +1,20 @@
+Global frequency set at 1000000000000 ticks per second
+gem5 Simulator System.  https://www.gem5.org
+gem5 is copyrighted software; use the --copyright option for details.
+
+gem5 version 25.1.0.1
+gem5 compiled Dec 11 2026 16:48:04
+gem5 started Dec 11 2026 16:56:59
+gem5 executing on cathelper-k8s-worker2, pid 1040443
+command line: /home/sdc/gem5-fi-IDU/idu/gem5/build/ARM/gem5.opt --outdir=/home/sdc/gem5-fi-IDU/idu/golden/M005/C03 /home/sdc/gem5-fi-IDU/idu/gem5/configs/example/arm/idu_m005_fs.py --kernel=/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_false_unknown_C03 --cpu=o3 --mem-size=512MB --exit-on-uart-eot --model=NONE --sample-run-id=M005-C03-COUNT --context=C03 --timing=COUNT --target_ordinal=0 --target_pc=0x800017f0
+
+info: Standard input is not a terminal, disabling listeners.
+IDU_M005_RESULT
+handler_count=0
+continuation_count=3
+esr=0
+elr=0
+spsr=0
+IDU_M005_END
+IDU_EXIT_CAUSE=UART received EOT
+IDU_EXIT_CODE=0

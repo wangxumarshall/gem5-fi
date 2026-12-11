@@ -43,6 +43,7 @@
 #include <list>
 
 #include "base/logging.hh"
+#include "cpu/o3/CHAOSIDU/CHAOSIDUFI.hh"  // IDU squash observation
 #include "cpu/o3/dyn_inst.hh"
 #include "cpu/o3/limits.hh"
 #include "debug/Fetch.hh"
@@ -453,6 +454,11 @@ ROB::updateTail()
 void
 ROB::squash(InstSeqNum squash_num, ThreadID tid)
 {
+    // CHAOS IDU: record if the injected target lies above the squash
+    // boundary and never retired.
+    if (cpu->chaosIDU)
+        cpu->chaosIDU->noteRobSquash(squash_num);
+
     if (isEmpty(tid)) {
         DPRINTF(ROB, "Does not need to squash due to being empty "
                 "[sn:%llu]\n",

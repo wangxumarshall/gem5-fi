@@ -43,6 +43,7 @@
 
 #include <list>
 
+#include "cpu/o3/CHAOSIDU/CHAOSIDUFI.hh"  // IDU M002/M004 hooks
 #include "cpu/o3/cpu.hh"
 #include "cpu/o3/dyn_inst.hh"
 #include "cpu/o3/limits.hh"
@@ -728,6 +729,10 @@ Rename::renameInsts(ThreadID tid)
 
             serializeInst[tid] = inst;
 
+            // CHAOS IDU (M004): record SerializeStall entry.
+            if (cpu->chaosIDU)
+                cpu->chaosIDU->noteRenameSerialize(inst.get(), true);
+
             blockThisCycle = true;
 
             break;
@@ -745,6 +750,10 @@ Rename::renameInsts(ThreadID tid)
         renameSrcRegs(inst, inst->threadNumber);
 
         renameDestRegs(inst, inst->threadNumber);
+
+        // CHAOS IDU: target RAT evidence and consumer edges.
+        if (cpu->chaosIDU)
+            cpu->chaosIDU->noteRename(inst.get());
 
         if (inst->isAtomic() || inst->isStore()) {
             storesInProgress[tid]++;
@@ -1442,6 +1451,10 @@ Rename::checkSignalsAndUpdate(ThreadID tid)
 
         // Put instruction into queue here.
         serial_inst->clearSerializeBefore();
+
+        // CHAOS IDU (M004): record SerializeStall release.
+        if (cpu->chaosIDU)
+            cpu->chaosIDU->noteRenameSerialize(serial_inst.get(), false);
 
         if (!skidBuffer[tid].empty()) {
             skidBuffer[tid].push_front(serial_inst);

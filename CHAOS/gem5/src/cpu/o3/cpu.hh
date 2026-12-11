@@ -101,6 +101,9 @@ class CHAOSAddrPath;
 // setRegOperand reaches it via cpu->chaosFPUHook. nullptr → short-circuit.
 class CHAOSFPU;
 
+// Forward declaration of the IDU 5-model deterministic injector.
+class CHAOSIDUFI;
+
 namespace o3
 {
 
@@ -536,6 +539,10 @@ class CPU : public BaseCPU
      *  ::gem5 (NOT o3), so fully qualify. */
     class ::gem5::CHAOSFPU *chaosFPUHook = nullptr;
     void setChaosFPUHook(::gem5::CHAOSFPU *p) { chaosFPUHook = p; }
+
+    /** CHAOS IDU: O3 IDU 5-model deterministic injector (M001-M005). */
+    CHAOSIDUFI *chaosIDU = nullptr;
+    void setChaosIDU(CHAOSIDUFI *p) { chaosIDU = p; }
 
     /** Enum to give each stage a specific index, so when calling
      *  activateStage() or deactivateStage(), they can specify which stage

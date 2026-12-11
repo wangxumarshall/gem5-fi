@@ -1,0 +1,8 @@
+{
+  "terminal": "SDC",
+  "evidence": {
+    "fault_result": 282,
+    "control_result": 315,
+    "consumers": 55
+  }
+}

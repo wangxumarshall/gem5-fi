@@ -1,0 +1,7 @@
+# Local run outputs are regenerable; curated copies live in evidence/
+/golden/
+/preflight/
+/pilots/
+/experiments/
+/reports/
+*/__pycache__/

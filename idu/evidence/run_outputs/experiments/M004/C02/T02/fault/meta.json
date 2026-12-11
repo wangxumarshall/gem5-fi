@@ -1,0 +1,322 @@
+{
+  "phase": "experiments",
+  "model": "M004",
+  "run_model": "M004",
+  "context": "C02",
+  "timing": "T02",
+  "role": "fault",
+  "ordinal": 9,
+  "mutation": true,
+  "platform": "SE",
+  "binary": "/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_serialize",
+  "binary_sha256": "573c34a3d5b1c1d72e6af5542b48f257c7431b824a777573a1b261621c629e9c",
+  "target_pc": 4194780,
+  "cmd": [
+    "/home/sdc/gem5-fi-IDU/idu/gem5/build/ARM/gem5.opt",
+    "--outdir=/home/sdc/gem5-fi-IDU/idu/experiments/M004/C02/T02/fault",
+    "/home/sdc/gem5-fi-IDU/idu/configs/se/idu_5x3.py",
+    "--cmd=/home/sdc/gem5-fi-IDU/idu/workloads/build/idu_serialize",
+    "--args=C02",
+    "--model=M004",
+    "--sample-run-id=M004-C02-T02",
+    "--context=C02",
+    "--timing=T02",
+    "--target-ordinal=9",
+    "--target-pc=0x4001dc",
+    "--mutation",
+    "--trace-file=/home/sdc/gem5-fi-IDU/idu/experiments/M004/C02/T02/fault/trace.jsonl"
+  ],
+  "exit_code": 0,
+  "timed_out": false,
+  "elapsed_s": 2.52,
+  "parsed": {
+    "result": 230
+  },
+  "trace_summary": {
+    "n_events": 61,
+    "n_eligible": 0,
+    "eligible_ordinals": [],
+    "eligible_pcs": [],
+    "n_qualified": 16,
+    "qualified": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 813,
+        "pc": "0x4001dc",
+        "event_id": 17
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 870,
+        "pc": "0x4001dc",
+        "event_id": 19
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 923,
+        "pc": "0x4001dc",
+        "event_id": 21
+      },
+      {
+        "eligible_ordinal": 4,
+        "seq": 976,
+        "pc": "0x4001dc",
+        "event_id": 23
+      },
+      {
+        "eligible_ordinal": 5,
+        "seq": 1029,
+        "pc": "0x4001dc",
+        "event_id": 25
+      },
+      {
+        "eligible_ordinal": 6,
+        "seq": 1082,
+        "pc": "0x4001dc",
+        "event_id": 27
+      },
+      {
+        "eligible_ordinal": 8,
+        "seq": 1188,
+        "pc": "0x4001dc",
+        "event_id": 30
+      },
+      {
+        "eligible_ordinal": 10,
+        "seq": 1567,
+        "pc": "0x4001dc",
+        "event_id": 40
+      },
+      {
+        "eligible_ordinal": 11,
+        "seq": 1620,
+        "pc": "0x4001dc",
+        "event_id": 42
+      },
+      {
+        "eligible_ordinal": 12,
+        "seq": 1673,
+        "pc": "0x4001dc",
+        "event_id": 44
+      },
+      {
+        "eligible_ordinal": 13,
+        "seq": 1726,
+        "pc": "0x4001dc",
+        "event_id": 46
+      },
+      {
+        "eligible_ordinal": 14,
+        "seq": 1779,
+        "pc": "0x4001dc",
+        "event_id": 48
+      },
+      {
+        "eligible_ordinal": 15,
+        "seq": 1832,
+        "pc": "0x4001dc",
+        "event_id": 50
+      },
+      {
+        "eligible_ordinal": 17,
+        "seq": 1938,
+        "pc": "0x4001dc",
+        "event_id": 53
+      },
+      {
+        "eligible_ordinal": 18,
+        "seq": 2211,
+        "pc": "0x4001dc",
+        "event_id": 57
+      },
+      {
+        "eligible_ordinal": 19,
+        "seq": 2334,
+        "pc": "0x4001dc",
+        "event_id": 59
+      }
+    ],
+    "n_retired_eligible": 2,
+    "retired_eligible": [
+      {
+        "eligible_ordinal": 18,
+        "seq": 2211,
+        "pc": "0x4001dc",
+        "event_id": 60
+      },
+      {
+        "eligible_ordinal": 19,
+        "seq": 2334,
+        "pc": "0x4001dc",
+        "event_id": 61
+      }
+    ],
+    "n_publish_eligible": 19,
+    "publish_eligible": [
+      {
+        "eligible_ordinal": 1,
+        "seq": 813,
+        "pc": "0x4001dc",
+        "older_rob_entries": 31,
+        "event_id": 16
+      },
+      {
+        "eligible_ordinal": 2,
+        "seq": 870,
+        "pc": "0x4001dc",
+        "older_rob_entries": 67,
+        "event_id": 18
+      },
+      {
+        "eligible_ordinal": 3,
+        "seq": 923,
+        "pc": "0x4001dc",
+        "older_rob_entries": 91,
+        "event_id": 20
+      },
+      {
+        "eligible_ordinal": 4,
+        "seq": 976,
+        "pc": "0x4001dc",
+        "older_rob_entries": 115,
+        "event_id": 22
+      },
+      {
+        "eligible_ordinal": 5,
+        "seq": 1029,
+        "pc": "0x4001dc",
+        "older_rob_entries": 139,
+        "event_id": 24
+      },
+      {
+        "eligible_ordinal": 6,
+        "seq": 1082,
+        "pc": "0x4001dc",
+        "older_rob_entries": 163,
+        "event_id": 26
+      },
+      {
+        "eligible_ordinal": 7,
+        "seq": 1135,
+        "pc": "0x4001dc",
+        "older_rob_entries": 184,
+        "event_id": 28
+      },
+      {
+        "eligible_ordinal": 8,
+        "seq": 1188,
+        "pc": "0x4001dc",
+        "older_rob_entries": 52,
+        "event_id": 29
+      },
+      {
+        "eligible_ordinal": 9,
+        "seq": 1510,
+        "pc": "0x4001dc",
+        "older_rob_entries": 31,
+        "event_id": 35
+      },
+      {
+        "eligible_ordinal": 10,
+        "seq": 1567,
+        "pc": "0x4001dc",
+        "older_rob_entries": 44,
+        "event_id": 39
+      },
+      {
+        "eligible_ordinal": 11,
+        "seq": 1620,
+        "pc": "0x4001dc",
+        "older_rob_entries": 68,
+        "event_id": 41
+      },
+      {
+        "eligible_ordinal": 12,
+        "seq": 1673,
+        "pc": "0x4001dc",
+        "older_rob_entries": 92,
+        "event_id": 43
+      },
+      {
+        "eligible_ordinal": 13,
+        "seq": 1726,
+        "pc": "0x4001dc",
+        "older_rob_entries": 116,
+        "event_id": 45
+      },
+      {
+        "eligible_ordinal": 14,
+        "seq": 1779,
+        "pc": "0x4001dc",
+        "older_rob_entries": 140,
+        "event_id": 47
+      },
+      {
+        "eligible_ordinal": 15,
+        "seq": 1832,
+        "pc": "0x4001dc",
+        "older_rob_entries": 164,
+        "event_id": 49
+      },
+      {
+        "eligible_ordinal": 16,
+        "seq": 1885,
+        "pc": "0x4001dc",
+        "older_rob_entries": 184,
+        "event_id": 51
+      },
+      {
+        "eligible_ordinal": 17,
+        "seq": 1938,
+        "pc": "0x4001dc",
+        "older_rob_entries": 75,
+        "event_id": 52
+      },
+      {
+        "eligible_ordinal": 18,
+        "seq": 2211,
+        "pc": "0x4001dc",
+        "older_rob_entries": 86,
+        "event_id": 56
+      },
+      {
+        "eligible_ordinal": 19,
+        "seq": 2334,
+        "pc": "0x4001dc",
+        "older_rob_entries": 175,
+        "event_id": 58
+      }
+    ],
+    "n_inject": 1,
+    "inject": [
+      {
+        "event_id": 36,
+        "parent_event_id": 35,
+        "type": "inject",
+        "model": "M004",
+        "context": "C02",
+        "timing": "T02",
+        "sample": "M004-C02-T02",
+        "tick": 418500,
+        "pc": 4194780,
+        "seq": 1510,
+        "raw_word": 2332819818,
+        "ordinal": 9,
+        "serialize_before_before": false,
+        "serialize_before_after": true,
+        "older_rob_entries": 31,
+        "rob_empty": false
+      }
+    ],
+    "event_types": {
+      "run_start": 1,
+      "decode_publish": 39,
+      "eligible_qualified": 16,
+      "inject": 1,
+      "rename_serialize_enter": 1,
+      "squash": 1,
+      "eligible_retired": 2
+    }
+  },
+  "utc": "2026-12-11T09:00:26Z"
+}
