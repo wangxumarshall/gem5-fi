@@ -54,6 +54,7 @@
 #include "cpu/exetrace.hh"
 #include "cpu/o3/cpu.hh"
 #include "cpu/o3/dyn_inst.hh"
+#include "cpu/o3/disp_fi.hh"
 #include "cpu/o3/limits.hh"
 // gem5-fi W2.1: full definition for the read-only commit tracer called from
 // commitHead below. Non-circular: CHAOSCommitTrace.hh forward-declares
@@ -975,6 +976,7 @@ Commit::commitInsts()
                     "ROB.\n");
 
             rob->retireHead(commit_thread);
+            DispFI::onSquash(head_inst.get(), "commit retire squashed");
 
             ++stats.commitSquashedInsts;
             // Notify potential listeners that this instruction is squashed
@@ -1006,6 +1008,7 @@ Commit::commitInsts()
                 stats.committedInstType[tid][head_inst->opClass()]++;
                 ppCommit->notify(head_inst);
                 RNUI::onCommit(head_inst.get());
+                DispFI::onCommit(head_inst.get());
 
                 // hardware transactional memory
 

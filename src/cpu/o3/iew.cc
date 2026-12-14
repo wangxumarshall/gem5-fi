@@ -50,6 +50,7 @@
 
 #include "cpu/checker/cpu.hh"
 #include "cpu/o3/dyn_inst.hh"
+#include "cpu/o3/disp_fi.hh"
 #include "cpu/o3/fu_pool.hh"
 #include "cpu/o3/limits.hh"
 #include "cpu/timebuf.hh"
@@ -442,6 +443,8 @@ IEW::squash(ThreadID tid)
 
     // Tell the IQ to start squashing.
     instQueue.squash(tid);
+    DispFI::onSquashRange(tid, fromCommit->commitInfo[tid].doneSeqNum,
+                          "IEW::squash");
 
     // Tell the LDSTQ to start squashing.
     ldstQueue.squash(fromCommit->commitInfo[tid].doneSeqNum, tid);
@@ -626,6 +629,7 @@ void
 IEW::skidInsert(ThreadID tid)
 {
     DynInstPtr inst = NULL;
+    unsigned disp_skid_moved = insts[tid].size();
 
     while (!insts[tid].empty()) {
         inst = insts[tid].front();
@@ -639,6 +643,8 @@ IEW::skidInsert(ThreadID tid)
         skidBuffer[tid].push(inst);
     }
 
+    if (disp_skid_moved)
+        DispFI::onSkidInsert(tid, disp_skid_moved);
     assert(skidBuffer[tid].size() <= skidBufferMax &&
            "Skidbuffer Exceeded Max Size");
 }
@@ -766,6 +772,7 @@ IEW::checkSignalsAndUpdate(ThreadID tid)
         dispatchStatus[tid] = Unblocking;
 
         unblock(tid);
+        DispFI::onUnblock(tid);
 
         return;
     }
@@ -949,6 +956,7 @@ IEW::dispatchInsts(ThreadID tid)
 
             // Call function to start blocking.
             block(tid);
+            DispFI::onBlock(tid, "IQ_FULL", inst.get());
 
             // Set unblock to false. Special case where we are using
             // skidbuffer (unblocking) instructions but then we still
@@ -960,14 +968,24 @@ IEW::dispatchInsts(ThreadID tid)
         }
 
         // Check LSQ if inst is LD/ST
+        bool disp_lq_full = inst->isLoad() && ldstQueue.lqFull(tid);
+        if (inst->isLoad() && DispFI::enabled() && DispFI::isTarget(inst.get())) {
+            // DISP-M002: one-shot false-full on the target load's predicate.
+            unsigned lqfree = ldstQueue.numFreeLoadEntries(tid);
+            unsigned iqfree = instQueue.numFreeEntries(inst);
+            disp_lq_full = DispFI::lqFullDecision(inst.get(), disp_lq_full,
+                              (uint64_t)lqfree, (uint64_t)iqfree, dis_num_inst);
+        }
         if ((inst->isAtomic() && ldstQueue.sqFull(tid)) ||
-            (inst->isLoad() && ldstQueue.lqFull(tid)) ||
+            disp_lq_full ||
             (inst->isStore() && ldstQueue.sqFull(tid))) {
             DPRINTF(IEW, "[tid:%i] Issue: %s has become full.\n",tid,
                     inst->isLoad() ? "LQ" : "SQ");
 
             // Call function to start blocking.
             block(tid);
+            DispFI::onBlock(tid, inst->isLoad() ? "LQ_FULL" : "SQ_FULL",
+                            inst.get());
 
             // Set unblock to false. Special case where we are using
             // skidbuffer (unblocking) instructions but then we still
@@ -1411,6 +1429,7 @@ IEW::writebackInsts()
                 inst->getFault() == NoFault) {
             int dependents = instQueue.wakeDependents(inst);
             iex::noteWriteback(inst.get(), dependents);
+            DispFI::onWriteback(inst.get());
 
             for (int i = 0; i < inst->numDestRegs(); i++) {
                 // Mark register as ready if not pinned

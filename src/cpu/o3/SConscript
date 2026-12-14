@@ -55,6 +55,7 @@ if env['CONF']['BUILD_ISA']:
     Source('cpu.cc')
     Source('decode.cc')
     Source('dyn_inst.cc')
+    Source('disp_fi.cc')
     Source('fetch.cc')
     Source('free_list.cc')
     Source('ftq.cc')

@@ -53,6 +53,7 @@
 #include "base/logging.hh"
 #include "cpu/o3/cpu.hh"
 #include "cpu/o3/dyn_inst.hh"
+#include "cpu/o3/disp_fi.hh"
 #include "cpu/o3/iew.hh"
 #include "cpu/o3/limits.hh"
 #include "debug/Drain.hh"
@@ -274,6 +275,7 @@ LSQ::insertLoad(const DynInstPtr &load_inst)
     ThreadID tid = load_inst->threadNumber;
 
     thread[tid].insertLoad(load_inst);
+    DispFI::onLQInsert(load_inst.get(), (int64_t)load_inst->lqIdx);
 }
 
 void

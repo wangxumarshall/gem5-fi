@@ -40,6 +40,7 @@
  */
 
 #include "cpu/o3/inst_queue.hh"
+#include "cpu/o3/disp_fi.hh"
 
 #include <limits>
 #include <vector>
@@ -187,7 +188,11 @@ IQUnit::numFreeEntries(const DynInstPtr &inst) const
     if (op_class != No_OpClass && !_fuPool->isCapable(op_class)) {
         return 0;
     } else {
-        return numFreeEntries(tid);
+        // DISP-M003: the truthful free count is computed first; the injector
+        // may one-shot report it as 0 for the gated target admission query.
+        unsigned raw = numFreeEntries(tid);
+        return DispFI::admissionQuery(const_cast<IQUnit *>(this),
+                                      inst.get(), raw, true);
     }
 }
 
@@ -686,7 +691,36 @@ InstructionQueue::insert(const DynInstPtr &new_inst)
 
     auto iq = findIQ(new_inst);
     assert(iq);
+    // DISP-M001: after native findIQ, the injector may replace ONLY this
+    // dynamic instruction's IQ owner with another real, capable, free IQ.
+    if (DispFI::enabled() && DispFI::isTarget(new_inst.get())) {
+        int normal_idx = -1;
+        for (size_t k = 0; k < iqs.size(); k++)
+            if (iqs[k] == iq) { normal_idx = (int)k; break; }
+        unsigned nfree = iq->numFreeEntries(new_inst);
+        int alt_idx = -1;
+        for (size_t k = 0; k < iqs.size(); k++) {
+            if ((int)k == normal_idx) continue;
+            if (iqs[k]->numFreeEntries(new_inst) > 0) { alt_idx = (int)k; break; }
+        }
+        unsigned afree = (alt_idx >= 0) ? iqs[alt_idx]->numFreeEntries(new_inst) : 0;
+        uint64_t fcap = 0;
+        if (alt_idx >= 0) {
+            fcap = (new_inst->opClass() == No_OpClass ||
+                    iqs[alt_idx]->fuPool()->isCapable(new_inst->opClass())) ? 1 : 0;
+        }
+        int chosen = DispFI::iqRouteDecision(new_inst.get(), normal_idx,
+                        alt_idx, nfree, afree, (int)iqs.size(),
+                        (int)new_inst->opClass(), fcap);
+        if (chosen >= 0 && chosen < (int)iqs.size()) iq = iqs[chosen];
+    }
     iq->insert(new_inst);
+    {
+        int used = -1;
+        for (size_t k = 0; k < iqs.size(); k++)
+            if (iqs[k] == iq) { used = (int)k; break; }
+        DispFI::onIQInsert(new_inst.get(), used);
+    }
 
     // W5.11 CHAOSIQ D50-D54 (ooo 04-design-matrix R51-R55): the entry's
     // int source-TAG write — the hook sits BEFORE addToDependents so the
@@ -1018,6 +1052,12 @@ InstructionQueue::scheduleReadyInsts()
 
             issuing_inst->setIssued();
             iex::noteIssue(issuing_inst.get());
+            {
+                int disp_iq_idx = -1;
+                for (size_t k = 0; k < iqs.size(); k++)
+                    if (iqs[k] == iq) { disp_iq_idx = (int)k; break; }
+                DispFI::onIssue(issuing_inst.get(), disp_iq_idx, idx);
+            }
             ++total_issued;
 
 #if TRACING_ON
@@ -1471,6 +1511,7 @@ InstructionQueue::doSquash(ThreadID tid)
 
             DPRINTF(IQ, "[tid:%i] Instruction [sn:%llu] PC %s squashed.\n",
                     tid, squashed_inst->seqNum, squashed_inst->pcState());
+            DispFI::onSquash(squashed_inst.get(), "IQ doSquash");
 
             bool is_acq_rel = squashed_inst->isFullMemBarrier() &&
                          (squashed_inst->isLoad() ||
