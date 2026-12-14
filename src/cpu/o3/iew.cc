@@ -482,6 +482,7 @@ IEW::squashDueToBranch(const DynInstPtr& inst, ThreadID tid)
             " PC: %s "
             "\n", tid, inst->seqNum, inst->pcState() );
     iex::noteSquash(tid, inst->seqNum, inst->seqNum, "branch_redirect", 0);
+    DispFI::onBranchSquash(inst.get(), tid);
 
     if (!toCommit->squash[tid] ||
             inst->seqNum < toCommit->squashedSeqNum[tid]) {
@@ -640,11 +641,10 @@ IEW::skidInsert(ThreadID tid)
                 "dispatch skidBuffer %i\n",tid, inst->seqNum,
                 inst->pcState(),tid);
 
+        DispFI::onSkidInsertInst(inst.get());
         skidBuffer[tid].push(inst);
     }
 
-    if (disp_skid_moved)
-        DispFI::onSkidInsert(tid, disp_skid_moved);
     assert(skidBuffer[tid].size() <= skidBufferMax &&
            "Skidbuffer Exceeded Max Size");
 }
@@ -911,6 +911,12 @@ IEW::dispatchInsts(ThreadID tid)
           ++dis_num_inst)
     {
         inst = insts_to_dispatch.front();
+        DispFI::setDispatchContext(inst.get(), tid,
+            dispatchStatus[tid] == Unblocking ? "Unblocking" :
+            (dispatchStatus[tid] == Squashing ? "Squashing" : "Running"),
+            insts_to_dispatch.front() ? insts_to_dispatch.front()->seqNum : 0);
+        if (dispatchStatus[tid] == Unblocking)
+            DispFI::onSkidRemove(inst.get());
 
         if (dispatchStatus[tid] == Unblocking) {
             DPRINTF(IEW, "[tid:%i] Issue: Examining instruction from skid "
@@ -957,6 +963,7 @@ IEW::dispatchInsts(ThreadID tid)
             // Call function to start blocking.
             block(tid);
             DispFI::onBlock(tid, "IQ_FULL", inst.get());
+            DispFI::onBlockFeedback(tid, inst.get(), "IQ_FULL");
 
             // Set unblock to false. Special case where we are using
             // skidbuffer (unblocking) instructions but then we still
@@ -974,7 +981,7 @@ IEW::dispatchInsts(ThreadID tid)
             unsigned lqfree = ldstQueue.numFreeLoadEntries(tid);
             unsigned iqfree = instQueue.numFreeEntries(inst);
             disp_lq_full = DispFI::lqFullDecision(inst.get(), disp_lq_full,
-                              (uint64_t)lqfree, (uint64_t)iqfree, dis_num_inst);
+                              (uint64_t)lqfree, (uint64_t)iqfree);
         }
         if ((inst->isAtomic() && ldstQueue.sqFull(tid)) ||
             disp_lq_full ||
@@ -986,6 +993,8 @@ IEW::dispatchInsts(ThreadID tid)
             block(tid);
             DispFI::onBlock(tid, inst->isLoad() ? "LQ_FULL" : "SQ_FULL",
                             inst.get());
+            DispFI::onBlockFeedback(tid, inst.get(),
+                            inst->isLoad() ? "LQ_FULL" : "SQ_FULL");
 
             // Set unblock to false. Special case where we are using
             // skidbuffer (unblocking) instructions but then we still
@@ -1287,6 +1296,7 @@ IEW::executeInsts()
             // will be replaced and we will lose it.
             if (inst->getFault() == NoFault) {
                 inst->execute();
+                DispFI::onExecute(inst.get());
                 if (!inst->readPredicate())
                     inst->forwardOldRegs();
             }

@@ -40,6 +40,7 @@
  */
 
 #include "cpu/o3/rename.hh"
+#include "cpu/o3/disp_fi.hh"
 
 #include <list>
 
@@ -748,6 +749,7 @@ Rename::renameInsts(ThreadID tid)
         RNUI::onBeforeSrcRename(this, inst, inst->threadNumber);
         renameSrcRegs(inst, inst->threadNumber);
         RNUI::onAfterSrcRename(this, inst, inst->threadNumber);
+        DispFI::onSrcRename(inst.get(), inst->threadNumber);
 
         // V2.0 R03-c (ooo 03-design-matrix R13, src0/src1互换): after
         // this instruction's source physical tags are renamed (the
@@ -762,6 +764,7 @@ Rename::renameInsts(ThreadID tid)
 
         renameDestRegs(inst, inst->threadNumber);
         RNUI::onAfterDestRename(this, inst, inst->threadNumber);
+        DispFI::onDestRename(inst.get(), inst->threadNumber);
 
         if (inst->isAtomic() || inst->isStore()) {
             storesInProgress[tid]++;
