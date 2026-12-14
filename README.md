@@ -1,100 +1,122 @@
-# The gem5 Simulator
+# gem5-fi RNU — Rename Unit fault injection (reproducible branch)
 
-This is the repository for the gem5 simulator. It contains the full source code
-for the simulator and all tests and regressions.
+This repository is the minimal, reproducible RNU fault-injection implementation used
+for the formal Clean Start experiment. It contains the gem5 source at the frozen
+baseline, the four RNU fault models, five execution contexts, three dynamic timing
+selectors, workloads, scripts, oracles and validation.
 
-The gem5 simulator is a modular platform for computer-system architecture
-research, encompassing system-level architecture as well as processor
-microarchitecture. It is primarily used to evaluate new hardware designs,
-system software changes, and compile-time and run-time system optimizations.
+## 1. What this project studies
 
-The main website can be found at <http://www.gem5.org>.
+Microarchitectural fault propagation from the Rename Unit (RNU) to software. Four
+fault models are injected deterministically during rename, and every fault-bearing
+instruction is followed from RNU state → physical-register version → consumer read →
+execute → writeback → commit/squash → application output.
 
-## Testing and code coverage status
+## 2. gem5 version
 
-**Note**: These regard tests run on the develop branch of gem5:
-<https://github.com/gem5/gem5/tree/develop>.
+* Baseline commit: `52c29ca7794821e0c1a8e72930e1c39e75e47182`
+  (parent `c1aa42f28f0d960f6cc1f25e6c7ebabf56dbecc7`, tree
+  `ed4d3f67b25a5674d2dde1fc032ddd9cbb1f1c88`).
+* gem5 version: 25.1.0.1, ARM build, `build/ARM/gem5.opt`.
+* Host used: aarch64 Linux; SE mode, BaseO3CPU, 1 core / 1 thread, 4-wide, ROB 128,
+  int phys 128, 2.6 GHz.
+* The workbook commit `226778cf…` is unrecoverable; this branch is based on the shared
+  IEX/CACHE tip `52c29ca7`. No equivalence is claimed. See `rnu/docs/`.
 
-[![Daily Tests](https://github.com/gem5/gem5/actions/workflows/daily-tests.yaml/badge.svg?branch=develop)](https://github.com/gem5/gem5/actions/workflows/daily-tests.yaml)
-[![Weekly Tests](https://github.com/gem5/gem5/actions/workflows/weekly-tests.yaml/badge.svg?branch=develop)](https://github.com/gem5/gem5/actions/workflows/weekly-tests.yaml)
-[![Compiler Tests](https://github.com/gem5/gem5/actions/workflows/compiler-tests.yaml/badge.svg?branch=develop)](https://github.com/gem5/gem5/actions/workflows/compiler-tests.yaml)
-[![codecov](https://codecov.io/gh/gem5/gem5/branch/develop/graph/badge.svg)](https://app.codecov.io/gh/gem5/gem5/tree/develop)
+## 3. Four fault models
 
-## Getting started
+| Model | Hook | Fault |
+|---|---|---|
+| M001 | `Rename::renameSrcRegs` completion | swap the target DynInst's two source physical tags |
+| M002 | producer destination rename → next instruction | front RAT[X11] transiently points to X19's Palt |
+| M003 | `Rename::removeFromHistory` | delay one safe Pold release by 8 O3 cycles |
+| M004 | `Rename::doSquash` | omit one X11 history entry's restore and paired free |
 
-A good starting point is <http://www.gem5.org/about>, and for
-more information about building the simulator and getting started
-please see <http://www.gem5.org/documentation> and
-<http://www.gem5.org/documentation/learning_gem5/introduction>.
+Implementation: `src/cpu/o3/rnu_fi.{hh,cc}`; hooks listed in
+`rnu/docs/RNU_Final_Source_Audit.md`.
 
-## Building gem5
+## 4. Five contexts
 
-To build gem5, you will need the following software: g++ or clang,
-Python (gem5 links in the Python interpreter), SCons, zlib, m4, and lastly
-protobuf if you want trace capture and playback support. Please see
-<http://www.gem5.org/documentation/general_docs/building> for more details
-concerning the minimum versions of these tools.
+C01 Baseline · C02 Activation Variation · C03 Limited Dependency ·
+C04 Extended Dependency · C05 Control & Speculation.
+Workloads: `rnu/workloads/src/*.S` (20 = 4 models × 5 contexts).
 
-Once you have all dependencies resolved, execute
-`scons build/ALL/gem5.opt` to build an optimized version of the gem5 binary
-(`gem5.opt`) containing all gem5 ISAs. If you only wish to compile gem5 to
-include a single ISA, you can replace `ALL` with the name of the ISA. Valid
-options include `ARM`, `NULL`, `MIPS`, `POWER`, `RISCV`, `SPARC`, and `X86`
-The complete list of options can be found in the build_opts directory.
+## 5. Three timings
 
-See https://www.gem5.org/documentation/general_docs/building for more
-information on building gem5.
+For each Model×Context, a fault-off scan enumerates eligible dynamic events (N).
+T01=ceil(0.1N), T02=ceil(0.5N), T03=ceil(0.9N). The injector is gated by this ordinal;
+no cycle-based or random selection is used.
 
-## The Source Tree
+## 6. Dependencies
 
-The main source tree includes these subdirectories:
+`scons`, Python 3, `nm`, GNU `timeout`, and an AArch64 GCC
+(`aarch64-openEuler-linux-gcc`) with `-nostdlib -static`. Run:
 
-* build_opts: pre-made default configurations for gem5
-* build_tools: tools used internally by gem5's build process.
-* configs: example simulation configuration scripts
-* ext: less-common external packages needed to build gem5
-* include: include files for use in other programs
-* site_scons: modular components of the build system
-* src: source code of the gem5 simulator. The C++ source, Python wrappers, and Python standard library are found in this directory.
-* system: source for some optional system software for simulated systems
-* tests: regression tests
-* util: useful utility programs and files
+```bash
+./scripts/setup.sh
+```
 
-## gem5 Resources
+## 7. Build gem5
 
-To run full-system simulations, you may need compiled system firmware, kernel
-binaries and one or more disk images, depending on gem5's configuration and
-what type of workload you're trying to run. Many of these resources can be
-obtained from <https://resources.gem5.org>.
+```bash
+./scripts/build.sh
+# or, after gem5 is built:
+./scripts/build.sh --workloads-only
+```
 
-More information on gem5 Resources can be found at
-<https://www.gem5.org/documentation/general_docs/gem5_resources/>.
+`build.sh` runs `scons build/ARM/gem5.opt -j32` at the repository root, then builds the
+20 workload ELFs into `rnu/workloads/elf/`.
 
-## Getting Help, Reporting bugs, and Requesting Features
+## 8–12. Run experiments
 
-We provide a variety of channels for users and developers to get help, report
-bugs, requests features, or engage in community discussions. Below
-are a few of the most common we recommend using.
+```bash
+# 20 pre-scans -> rnu/runs/prescan/timing_plan.tsv
+./scripts/run_prescan.sh
 
-* **GitHub Discussions**: A GitHub Discussions page. This can be used to start
-discussions or ask questions. Available at
-<https://github.com/orgs/gem5/discussions>.
-* **GitHub Issues**: A GitHub Issues page for reporting bugs or requesting
-features. Available at <https://github.com/gem5/gem5/issues>.
-* **Jira Issue Tracker**: A Jira Issue Tracker for reporting bugs or requesting
-features. Available at <https://gem5.atlassian.net/>.
-* **Slack**: A Slack server with a variety of channels for the gem5 community
-to engage in a variety of discussions. Please visit
-<https://www.gem5.org/join-slack> to join.
-* **gem5-users@gem5.org**: A mailing list for users of gem5 to ask questions
-or start discussions. To join the mailing list please visit
-<https://www.gem5.org/mailing_lists>.
-* **gem5-dev@gem5.org**: A mailing list for developers of gem5 to ask questions
-or start discussions. To join the mailing list please visit
-<https://www.gem5.org/mailing_lists>.
+# 20 controls
+./scripts/run_control.sh
 
-## Contributing to gem5
+# 60 faults
+./scripts/run_fault.sh
 
-We hope you enjoy using gem5. When appropriate we advise sharing your
-contributions to the project. <https://www.gem5.org/contributing> can help you
-get started. Additional information can be found in the CONTRIBUTING.md file.
+# or all of the above + classification + validation
+./scripts/run_all.sh
+```
+
+Every run stores `stdout.txt`, `stderr.txt`, `config.ini`, `config.json`, `stats.txt`
+and a raw CSV trace under `rnu/runs/`.
+
+## 13. Validate
+
+```bash
+python3 scripts/validate_results.py
+```
+
+It checks: CSV width and EventID/ParentEventID invariants; 60/20/20 counts; all faults
+applied; no zero-owner injection; timing-plan equality; M003 8-cycle/one-addReg;
+M004 ready/suppress; and per-sample semantic equality with the frozen Clean Start
+oracle (`rnu/oracles/clean_start_analysis.tsv`). Exit code 1 on any semantic mismatch.
+
+## 14. Expected outputs
+
+* `rnu/runs/analysis.tsv` — per-fault terminal/oracle table.
+* `rnu/runs/prescan/timing_plan.tsv` — N and T01/T02/T03.
+* `rnu/runs/traces/` — 108 raw traces (60 fault, 20 control, 20 scan; 8 pilot traces
+  are archived outside the repository).
+* `rnu/validation/reproduction_validation.tsv`.
+
+Reference terminal distribution: 28 SDC, 9 ACTIVATED_MASKED, 8 SQUASHED,
+15 RELEASE_DELAY_ONLY. These are reference results, not forced targets.
+
+## 15. Raw experimental evidence and documents
+
+The full raw evidence (samples, traces, historical packages) is archived on the server
+outside this repository:
+
+* `/home/sdc/RNU_Final_Closure_Backup/project_precleanup/`
+* `/home/sdc/gem5-fi-RNU/RNU_Formal_Final_Delivery/` (1,026-file formal delivery)
+* `/home/sdc/gem5-fi-RNU/RNU_Final_Propagation_Experiment_Package_Clean_Start.zip`
+
+The researcher-accepted M001–M004 propagation documents and the RNU unit summary are
+**not present on this server**; they are not fabricated here. The available source
+audit, methodology, change report and reproduction guide are in `rnu/docs/`.

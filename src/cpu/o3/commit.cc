@@ -40,6 +40,7 @@
  */
 
 #include "cpu/o3/commit.hh"
+#include "cpu/o3/rnu_fi.hh"
 
 #include <algorithm>
 #include <set>
@@ -1004,6 +1005,7 @@ Commit::commitInsts()
                     ->committedInstType[head_inst->opClass()]++;
                 stats.committedInstType[tid][head_inst->opClass()]++;
                 ppCommit->notify(head_inst);
+                RNUI::onCommit(head_inst.get());
 
                 // hardware transactional memory
 

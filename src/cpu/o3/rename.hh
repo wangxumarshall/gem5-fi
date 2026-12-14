@@ -128,6 +128,22 @@ class Rename
     /** Rename constructor. */
     Rename(CPU *_cpu, const BaseO3CPUParams &params);
 
+    // RNU clean-start accessors (read/write used only when RNU_MODEL is set).
+    CPU *rnuiCpu() const { return cpu; }
+    UnifiedRenameMap *rnuiRenameMap(ThreadID tid) { return renameMap[tid]; }
+    UnifiedFreeList *rnuiFreeList() { return freeList; }
+    Scoreboard *rnuiScoreboard() { return scoreboard; }
+    unsigned
+    rnuiHistoryRefCount(ThreadID tid, PhysRegIdPtr r, InstSeqNum skip) const
+    {
+        unsigned n = 0;
+        for (const auto &h : historyBuffer[tid]) {
+            if (h.instSeqNum != skip &&
+                (h.prevPhysReg == r || h.newPhysReg == r)) ++n;
+        }
+        return n;
+    }
+
     /** Returns the name of rename. */
     std::string name() const;
 

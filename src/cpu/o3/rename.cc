@@ -48,6 +48,7 @@
 #include "cpu/o3/CHAOSRenameMap/CHAOSRenameMap.hh"  // V2.0 R03-c maybeSwapSrcTags
 #include "cpu/o3/dyn_inst.hh"
 #include "cpu/o3/limits.hh"
+#include "cpu/o3/rnu_fi.hh"
 #include "cpu/reg_class.hh"
 #include "debug/Activity.hh"
 #include "debug/Rename.hh"
@@ -690,6 +691,7 @@ Rename::renameInsts(ThreadID tid)
             DPRINTF(Rename,
                     "Blocking due to "
                     " lack of free physical registers to rename to.\n");
+            RNUI::onCanRenameBlock(this, inst, tid);
             blockThisCycle = true;
             insts_to_rename.push_front(inst);
             ++stats.fullRegistersEvents;
@@ -743,7 +745,9 @@ Rename::renameInsts(ThreadID tid)
             serializeAfter(insts_to_rename, tid);
         }
 
+        RNUI::onBeforeSrcRename(this, inst, inst->threadNumber);
         renameSrcRegs(inst, inst->threadNumber);
+        RNUI::onAfterSrcRename(this, inst, inst->threadNumber);
 
         // V2.0 R03-c (ooo 03-design-matrix R13, src0/src1互换): after
         // this instruction's source physical tags are renamed (the
@@ -757,6 +761,7 @@ Rename::renameInsts(ThreadID tid)
                 ->maybeSwapSrcTags(inst);
 
         renameDestRegs(inst, inst->threadNumber);
+        RNUI::onAfterDestRename(this, inst, inst->threadNumber);
 
         if (inst->isAtomic() || inst->isStore()) {
             storesInProgress[tid]++;
@@ -782,6 +787,7 @@ Rename::renameInsts(ThreadID tid)
         --insts_available;
     }
 
+    RNUI::onEndRenameBatch(this, tid);
     instsInProgress[tid] += renamed_insts;
     stats.renamedInsts += renamed_insts;
 
@@ -997,7 +1003,10 @@ Rename::doSquash(const InstSeqNum &squashed_seq_num, ThreadID tid)
                 suppress = chaos_rm->maybeSuppressRollback(
                     tid, hb_it->archReg, hb_it->newPhysReg, hb_it->prevPhysReg);
             }
-            if (!suppress) {
+            const bool rnui_suppress = RNUI::onSquashHistoryEntry(this, tid,
+                hb_it->instSeqNum, hb_it->archReg, hb_it->newPhysReg,
+                hb_it->prevPhysReg, false, 0, 0);
+            if (!suppress && !rnui_suppress) {
                 // Tell the rename map to set the architected register to the
                 // previous physical register that it was renamed to.
                 renameMap[tid]->setEntry(hb_it->archReg, hb_it->prevPhysReg);
@@ -1086,7 +1095,11 @@ Rename::removeFromHistory(InstSeqNum inst_seq_num, ThreadID tid)
         // can be recognized because the new mapping is the same as
         // the old one.
         if (hb_it->newPhysReg != hb_it->prevPhysReg) {
-            freeList->addReg(hb_it->prevPhysReg);
+            if (!RNUI::maybeDeferRelease(this, tid, hb_it->instSeqNum,
+                                         hb_it->archReg,
+                                         hb_it->prevPhysReg)) {
+                freeList->addReg(hb_it->prevPhysReg);
+            }
         }
         if (hb_it->prevPhysReg->classValue()== FloatRegClass) {
            ++stats.fpReturned;
@@ -1452,16 +1465,24 @@ Rename::checkSignalsAndUpdate(ThreadID tid)
         // violations / squashAfter leave it NULL), so the injector can gate
         // its swap on "this restore window was caused by a misprediction".
         auto *chaos_rm = renameMap[tid]->getChaosRenameMap();
+        const bool rnui_mp = static_cast<bool>(
+            fromCommit->commitInfo[tid].mispredictInst);
+        const InstSeqNum rnui_bsn = fromCommit->commitInfo[tid].mispredictInst ?
+            fromCommit->commitInfo[tid].mispredictInst->seqNum : 0;
+        const Addr rnui_bpc = fromCommit->commitInfo[tid].mispredictInst ?
+            fromCommit->commitInfo[tid].mispredictInst->pcState()
+                .instAddr() : 0;
+        RNUI::noteSquashSignal(rnui_mp, tid,
+            fromCommit->commitInfo[tid].doneSeqNum, rnui_bsn, rnui_bpc);
         if (chaos_rm) {
-            chaos_rm->notifySquashSignal(
-                static_cast<bool>(
-                    fromCommit->commitInfo[tid].mispredictInst), tid,
+            chaos_rm->notifySquashSignal(rnui_mp, tid,
                 fromCommit->commitInfo[tid].doneSeqNum);
             squash(fromCommit->commitInfo[tid].doneSeqNum, tid);
             chaos_rm->clearSquashSignal();
         } else {
             squash(fromCommit->commitInfo[tid].doneSeqNum, tid);
         }
+        RNUI::clearSquashSignal();
 
         return true;
     } else if (!fromCommit->commitInfo[tid].robSquashing &&

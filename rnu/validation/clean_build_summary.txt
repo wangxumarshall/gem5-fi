@@ -1,0 +1,16 @@
+# Clean-room build summary
+date: 2026-12-14T10:19:06+08:00
+commit: 52c29ca7794821e0c1a8e72930e1c39e75e47182
+binary: build/ARM/gem5.opt
+dfb3e223118132c6447e69a2eb1fe9561da5b9a5a8b1dd18bc90a153c66c0cf2  build/ARM/gem5.opt
+build/ARM/gem5.opt: ELF 64-bit LSB executable, ARM aarch64, version 1 (GNU/Linux), dynamically linked, interpreter /lib/ld-linux-aarch64.so.1, BuildID[sha1]=752
+workloads: 20 ELFs
+build log tail:
+built rnu_spec_rollback_C04
+built rnu_spec_rollback_C05
+built rnu_src_swap_C01
+built rnu_src_swap_C02
+built rnu_src_swap_C03
+built rnu_src_swap_C04
+built rnu_src_swap_C05
+build complete: /home/sdc/RNU_Repro_Validation_20261214/repo/build/ARM/gem5.opt

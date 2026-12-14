@@ -57,6 +57,7 @@
 #include "cpu/inst_seq.hh"
 #include "cpu/o3/cpu.hh"
 #include "cpu/o3/dyn_inst_ptr.hh"
+#include "cpu/o3/rnu_fi.hh"
 #include "cpu/o3/iex_fault.hh"
 #include "cpu/o3/lsq_unit.hh"
 #include "cpu/op_class.hh"
@@ -1206,7 +1207,9 @@ class DynInst : public ExecContext, public RefCounted
         const PhysRegIdPtr reg = renamedSrcIdx(idx);
         if (reg->is(InvalidRegClass))
             return 0;
-        return cpu->getReg(reg, threadNumber);
+        RegVal val = cpu->getReg(reg, threadNumber);
+        RNUI::onSrcRead(this, idx, reg, val);
+        return val;
     }
 
     void

@@ -39,6 +39,7 @@
  */
 
 #include "cpu/o3/dyn_inst.hh"
+#include "cpu/o3/rnu_fi.hh"
 
 #include <algorithm>
 
@@ -325,6 +326,7 @@ void
 DynInst::setSquashed()
 {
     status.set(Squashed);
+    RNUI::onSquashInst(this);
 
     if (!isPinnedRegsRenamed() || isPinnedRegsSquashDone())
         return;
@@ -371,6 +373,7 @@ DynInst::execute()
     }
 
     thread->noSquashFromTC = no_squash_from_TC;
+    RNUI::onExecute(this, fault == NoFault);
 
     return fault;
 }

@@ -59,6 +59,7 @@ if env['CONF']['BUILD_ISA']:
     Source('free_list.cc')
     Source('ftq.cc')
     Source('iex_fault.cc')
+    Source('rnu_fi.cc')
     Source('fu_pool.cc')
     Source('iew.cc')
     Source('inst_queue.cc')

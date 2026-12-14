@@ -50,6 +50,7 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "cpu/o3/comm.hh"
+#include "cpu/o3/rnu_fi.hh"
 #include "cpu/o3/regfile.hh"
 #include "debug/FreeList.hh"
 // §2.2 CHAOSFreeList: included so UnifiedFreeList::getReg's inline hook can
@@ -92,7 +93,7 @@ class SimpleFreeList
     SimpleFreeList() {};
 
     /** Add a physical register to the free list */
-    void addReg(PhysRegIdPtr reg) { freeRegs.push(reg); }
+    void addReg(PhysRegIdPtr reg) { freeRegs.push(reg); RNUI::onFree(classValue, reg); }
 
     /** Add physical registers to the free list */
     template<class InputIt>
@@ -117,6 +118,7 @@ class SimpleFreeList
             return free_reg;
         }
         freeRegs.pop();
+        RNUI::onAlloc(classValue, free_reg);
         // §2.2 CHAOSFreeList: post-pop hook. NOTE: rename calls
         // SimpleFreeList::getReg() directly (rename_map.cc:91 via
         // freeList = &(UnifiedFreeList::freeLists[i])), NOT

@@ -44,6 +44,7 @@
 // communication happens simultaneously.
 
 #include "cpu/o3/iew.hh"
+#include "cpu/o3/rnu_fi.hh"
 
 #include <queue>
 
@@ -1421,6 +1422,8 @@ IEW::writebackInsts()
                     scoreboard->setReg(inst->renamedDestIdx(i));
                 }
             }
+
+            RNUI::onWriteback(inst.get());
 
             if (dependents) {
                 iewStats.producerInst[tid]++;
