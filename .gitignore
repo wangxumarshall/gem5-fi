@@ -1,6 +1,5 @@
 build/
 rnu/runs/
-rnu/validation/reproduction_validation.tsv
 __pycache__/
 *.pyc
 *.o

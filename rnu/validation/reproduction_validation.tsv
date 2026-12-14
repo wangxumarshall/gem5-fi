@@ -1,0 +1,7 @@
+check	value1	value2	value3
+trace_csv_files	100	bad	0
+fault_runs	60	controls	20
+oracle_field_diffs	0
+timing_plan_diffs	0
+m003_defer_addreg_3080	15
+m004_ready_suppress	15
