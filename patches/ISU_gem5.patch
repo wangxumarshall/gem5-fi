@@ -1,0 +1,2068 @@
+diff --git a/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.cc b/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.cc
+index 7ba803ea..97c1c8f9 100644
+--- a/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.cc
++++ b/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.cc
+@@ -7,9 +7,15 @@
+ #include "cpu/o3/regfile.hh"      // PhysRegFile, intPhysRegId (W5.10-11)
+ #include "cpu/reg_class.hh"       // IntRegClass (W5.10-11)
+ #include "arch/arm/pcstate.hh"    // ArmISA::PCState (W5.10-11 log lines)
++#include "arch/generic/pcstate.hh"
+ #include "debug/CHAOSIQ.hh"
+ #include "sim/sim_exit.hh"
+ #include "params/CHAOSIQ.hh"
++#include "cpu/o3/fu_pool.hh"
++#include <algorithm>
++#include <cstring>
++#include <iomanip>
++#include <sstream>
+ 
+ namespace gem5
+ {
+@@ -25,7 +31,21 @@ namespace gem5
+           fault_mask(p.faultMask),
+           max_faults(p.maxFaults),
+           rng_seed(p.rngSeed),
+-          write_log(p.writeLog)
++          write_log(p.writeLog),
++          sampleRunId(p.sampleRunId),
++          modelId(p.modelId),
++          contextId(p.contextId),
++          timingId(p.timingId),
++          faultId(p.faultId),
++          faultEnabled(p.faultEnabled),
++          traceEnabled(p.traceEnabled),
++          traceBranch(p.traceBranch),
++          traceLSU(p.traceLSU),
++          traceFile(p.traceFile),
++          m002DelayCycles(p.m002DelayCycles),
++          m004NormalFuIndex(p.m004NormalFuIndex),
++          m004SharedFuIndex(p.m004SharedFuIndex),
++          targetPc(p.targetPc)
+     {
+         // W7.4 (D86-D91): the register-class scope — "int" keeps the W5
+         // Int-IQ modes byte-identical; "vec" extends the same modes to the
+@@ -56,6 +76,17 @@ namespace gem5
+             }
+             count_only = p.countOnly;
+         }
++        if (isISUFormalMode() && p.eventsToSkip == ~0ULL) {
++            // Formal ISU runs always use an explicit ordinal from the
++            // fault-off golden pre-scan; default 0 means the first event.
++            events_to_skip = 0;
++        }
++        if (traceEnabled) {
++            trace_stream = simout.create(traceFile, false, true);
++            if (!trace_stream || !trace_stream->stream())
++                panic("CHAOSIQ: could not open ISU trace file '%s'\n",
++                      traceFile);
++        }
+     }
+ 
+     CHAOSIQ::~CHAOSIQ()
+@@ -84,6 +115,10 @@ namespace gem5
+         if (s == "tag_stuck") return Mode::TagStuck;
+         if (s == "tag_stale_read") return Mode::TagStaleRead;
+         if (s == "dispatch_misroute") return Mode::DispatchMisroute;
++        if (s == "m001_ready_early_exact") return Mode::M001ReadyEarlyExact;
++        if (s == "m002_wake_defer_4") return Mode::M002WakeDefer4;
++        if (s == "m003_select_skip_one") return Mode::M003SelectSkipOne;
++        if (s == "m004_fu_route") return Mode::M004FURoute;
+         return Mode::WakeOmit;  // default / unknown
+     }
+ 
+@@ -856,6 +891,1086 @@ namespace gem5
+         }
+     }
+ 
++    // ==================================================================
++    // ISU 5x3 formal experiment implementation.
++    // ==================================================================
++
++    ISUPendingWakeEvent::ISUPendingWakeEvent(
++        CHAOSIQ *_owner, const o3::DynInstPtr &_consumer, int _srcIdx,
++        uint64_t _physTag, uint64_t _epoch, uint64_t _eventId, Tick _dueTick)
++        : Event(Default_Pri, AutoDelete), owner(_owner), consumer(_consumer),
++          srcIdx(_srcIdx), physTag(_physTag), epoch(_epoch),
++          eventId(_eventId), dueTick(_dueTick)
++    {}
++
++    void
++    ISUPendingWakeEvent::process()
++    {
++        if (owner)
++            owner->isuReleasePending(this);
++    }
++
++    uint64_t
++    CHAOSIQ::nextEventId()
++    {
++        ++eventSeq;
++        eventOrder = eventSeq;
++        ++traceEvents;
++        return eventSeq;
++    }
++
++    Tick
++    CHAOSIQ::cpuPeriod() const
++    {
++        auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
++        return o3cpu ? o3cpu->clockPeriod() : 1;
++    }
++
++    std::string
++    CHAOSIQ::jsonEscape(const std::string &s) const
++    {
++        std::ostringstream out;
++        for (char c : s) {
++            switch (c) {
++              case '"': out << "\\\""; break;
++              case '\\': out << "\\\\"; break;
++              case '\n': out << "\\n"; break;
++              case '\r': out << "\\r"; break;
++              case '\t': out << "\\t"; break;
++              default:
++                if ((unsigned char)c < 0x20) {
++                    out << "\\u" << std::hex << std::setw(4)
++                        << std::setfill('0') << (unsigned)c << std::dec;
++                } else {
++                    out << c;
++                }
++            }
++        }
++        return out.str();
++    }
++
++    std::string
++    CHAOSIQ::opClassName(OpClass oc) const
++    {
++        if (oc < 0 || oc >= Num_OpClasses)
++            return "Invalid";
++        return enums::OpClassStrings[static_cast<int>(oc)];
++    }
++
++    std::string
++    CHAOSIQ::instCommonJson(const o3::DynInstPtr &inst) const
++    {
++        std::ostringstream o;
++        o << "\"sample_run_id\":\"" << jsonEscape(sampleRunId) << "\""
++          << ",\"model_id\":\"" << jsonEscape(modelId) << "\""
++          << ",\"context_id\":\"" << jsonEscape(contextId) << "\""
++          << ",\"timing_id\":\"" << jsonEscape(timingId) << "\""
++          << ",\"fault_id\":\"" << jsonEscape(faultId) << "\""
++          << ",\"cpu\":" << (cpu ? 0 : -1)
++          << ",\"thread\":" << (unsigned)inst->threadNumber
++          << ",\"pc\":\"0x" << std::hex
++          << inst->pcState().instAddr() << std::dec << "\""
++          << ",\"dyn_inst_seq\":" << inst->seqNum
++          << ",\"op_class\":\"" << opClassName(inst->opClass()) << "\""
++          << ",\"mnemonic\":\""
++          << jsonEscape(inst->staticInst->getName()) << "\""
++          << ",\"tick\":" << curTick()
++          << ",\"event_order\":" << eventOrder;
++        return o.str();
++    }
++
++    std::string
++    CHAOSIQ::regJson(const o3::DynInstPtr &inst, bool src) const
++    {
++        std::ostringstream o;
++        const int n = src ? (int)inst->numSrcRegs() : (int)inst->numDestRegs();
++        const char *prefix = src ? "src" : "dest";
++        o << "\"logical_" << prefix << "\":[";
++        for (int i = 0; i < n; ++i) {
++            const RegId &r = src ? inst->srcRegIdx(i) : inst->destRegIdx(i);
++            if (i) o << ",";
++            o << "{\"idx\":" << (int)i
++              << ",\"reg_index\":" << (int)r.index()
++              << ",\"class\":\"" << r.className() << "\"}";
++        }
++        o << "],\"phys_" << prefix << "\":[";
++        for (int i = 0; i < n; ++i) {
++            PhysRegIdPtr r = src ? inst->renamedSrcIdx(i)
++                                 : inst->renamedDestIdx(i);
++            if (i) o << ",";
++            if (!r) {
++                o << "null";
++            } else {
++                o << "{\"idx\":" << i
++                  << ",\"phys_index\":" << r->index()
++                  << ",\"flat\":" << (uint64_t)r->flatIndex()
++                  << ",\"class\":\"" << r->className() << "\"";
++                if (src)
++                    o << ",\"ready\":" << (inst->readySrcIdx(i) ? 1 : 0);
++                o << "}";
++            }
++        }
++        o << "]";
++        if (src) {
++            o << ",\"num_src\":" << (int)inst->numSrcRegs()
++              << ",\"ready_regs\":" << (int)inst->readyRegs;
++        }
++        return o.str();
++    }
++
++    std::string
++    CHAOSIQ::valueJson(const o3::DynInstPtr &inst, bool src, int idx) const
++    {
++        auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
++        if (!o3cpu) return "null";
++        PhysRegIdPtr r = src ? inst->renamedSrcIdx(idx)
++                             : inst->renamedDestIdx(idx);
++        if (!r) return "null";
++        const RegClassType rc = r->classValue();
++        if (rc == InvalidRegClass || rc == MiscRegClass ||
++            rc == VecElemClass)
++            return "null";
++        std::ostringstream o;
++        if (r->classValue() == IntRegClass) {
++            RegVal v = o3cpu->getReg(r, inst->threadNumber);
++            o << "{\"kind\":\"int64\",\"value\":\"0x"
++              << std::hex << v << std::dec << "\"}";
++        } else if (r->classValue() == FloatRegClass ||
++                   r->classValue() == CCRegClass) {
++            RegVal v = o3cpu->getReg(r, inst->threadNumber);
++            o << "{\"kind\":\"scalar\",\"value\":\"0x"
++              << std::hex << v << std::dec << "\"}";
++        } else {
++            std::array<uint8_t, 256> buf{};
++            o3cpu->getReg(r, buf.data(), inst->threadNumber);
++            uint64_t lo = 0, hi = 0;
++            std::memcpy(&lo, buf.data(), 8);
++            std::memcpy(&hi, buf.data() + 8, 8);
++            o << "{\"kind\":\"vec\",\"lo64\":\"0x" << std::hex << lo
++              << "\",\"hi64\":\"0x" << hi << std::dec << "\"}";
++        }
++        return o.str();
++    }
++
++    void
++    CHAOSIQ::emitRaw(const std::string &json)
++    {
++        if (!trace_stream || !trace_stream->stream())
++            return;
++        *(trace_stream->stream()) << json << "\n";
++        if ((traceEvents & 0x3ff) == 0)
++            trace_stream->stream()->flush();
++    }
++
++    void
++    CHAOSIQ::emitEvent(const char *type, const o3::DynInstPtr &inst,
++                       const std::string &extra)
++    {
++        if (!traceEnabled || !inst)
++            return;
++        uint64_t id = nextEventId();
++        lastEventBySeq[inst->seqNum] = id;
++        std::ostringstream o;
++        o << "{\"event_id\":" << id
++          << ",\"event_type\":\"" << type << "\","
++          << instCommonJson(inst) << ","
++          << regJson(inst, true) << "," << regJson(inst, false);
++        if (!extra.empty()) o << "," << extra;
++        o << "}";
++        emitRaw(o.str());
++    }
++
++    void
++    CHAOSIQ::emitRunEvent(const char *type, const std::string &extra)
++    {
++        if (!traceEnabled)
++            return;
++        uint64_t id = nextEventId();
++        std::ostringstream o;
++        o << "{\"event_id\":" << id
++          << ",\"event_type\":\"" << type << "\""
++          << ",\"sample_run_id\":\"" << jsonEscape(sampleRunId) << "\""
++          << ",\"model_id\":\"" << jsonEscape(modelId) << "\""
++          << ",\"context_id\":\"" << jsonEscape(contextId) << "\""
++          << ",\"timing_id\":\"" << jsonEscape(timingId) << "\""
++          << ",\"fault_id\":\"" << jsonEscape(faultId) << "\""
++          << ",\"tick\":" << curTick()
++          << ",\"event_order\":" << eventOrder;
++        if (!extra.empty()) o << "," << extra;
++        o << "}";
++        emitRaw(o.str());
++    }
++
++    void
++    CHAOSIQ::isuOnInsert(ThreadID tid, const o3::DynInstPtr &inst)
++    {
++        if (!isISUFormalMode() || !inst)
++            return;
++
++        // Producer map update happens after the consumer eligibility test
++        // below, but the destination tags are already final at this point.
++        std::vector<std::pair<uint64_t, uint64_t>> newDests; // flat, epoch
++        for (int i = 0; i < (int)inst->numDestRegs(); ++i) {
++            PhysRegIdPtr d = inst->renamedDestIdx(i);
++            if (!d || d->isAlwaysReady()) continue;
++            uint64_t epoch = ++allocationEpoch;
++            newDests.emplace_back(d->flatIndex(), epoch);
++        }
++
++        // Insert event (before any M001 mutation).
++        std::ostringstream insExtra;
++        insExtra << "\"parent_event_id\":0"
++                 << ",\"iq_local_ready_before\":[";
++        for (int i = 0; i < (int)inst->numSrcRegs(); ++i) {
++            if (i) insExtra << ",";
++            insExtra << (inst->readySrcIdx(i) ? 1 : 0);
++        }
++        insExtra << "],\"global_ready_before\":[";
++        for (int i = 0; i < (int)inst->numSrcRegs(); ++i) {
++            PhysRegIdPtr s = inst->renamedSrcIdx(i);
++            if (i) insExtra << ",";
++            insExtra << ((s && iq) ? (iq->scoreboardReady(s->flatIndex())
++                                     ? 1 : 0) : 0);
++        }
++        insExtra << "],\"fault_enabled\":" << (faultEnabled ? 1 : 0)
++                 << ",\"count_only\":" << (count_only ? 1 : 0);
++        emitEvent("iq_insert", inst, insExtra.str());
++
++        // M001 eligibility / mutation BEFORE addToDependents.
++        if (isM001Mode()) {
++            bool exactlyOne = false;
++            int srcSlot = -1;
++            int unreadyTotal = 0;
++            for (int i = 0; i < (int)inst->numSrcRegs(); ++i) {
++                PhysRegIdPtr s = inst->renamedSrcIdx(i);
++                if (!s || s->isAlwaysReady()) continue;
++                if (!inst->readySrcIdx(i)) {
++                    ++unreadyTotal;
++                    srcSlot = i;
++                }
++            }
++            exactlyOne = (unreadyTotal == 1);
++            PhysRegIdPtr s = (srcSlot >= 0) ? inst->renamedSrcIdx(srcSlot)
++                                            : nullptr;
++            bool pcMatch = (targetPc == 0 ||
++                            inst->pcState().instAddr() == targetPc);
++            bool intConsumer = pcMatch && (inst->opClass() == IntAluOp) &&
++                               !inst->isFloating() && !inst->isVector() &&
++                               !inst->isMemRef() && !inst->isControl();
++            bool srcIsInt = s && s->classValue() == IntRegClass;
++            bool notSquashed = !inst->isSquashed();
++            bool globalNotReady = s && iq &&
++                                  !iq->scoreboardReady(s->flatIndex());
++            auto pit = (s ? producerByPhys.find(s->flatIndex())
++                          : producerByPhys.end());
++            bool producerInFlight = pit != producerByPhys.end() &&
++                                    !pit->second.writtenBack;
++            if (exactlyOne && intConsumer && srcIsInt && notSquashed &&
++                globalNotReady && producerInFlight) {
++                ++eligibleEvents;
++                ++eligible_count;
++                const ISUProducerInfo &pi = pit->second;
++                std::ostringstream ev;
++                ev << "\"parent_event_id\":"
++                   << lastEventBySeq[inst->seqNum]
++                   << ",\"eligible_event_id\":" << eventSeq
++                   << ",\"eligible_ordinal\":" << eligibleEvents
++                   << ",\"src_idx\":" << srcSlot
++                   << ",\"phys_tag\":" << (uint64_t)s->flatIndex()
++                   << ",\"logical_src_index\":"
++                   << (int)inst->srcRegIdx(srcSlot).index()
++                   << ",\"allocation_epoch\":" << pi.epoch
++                   << ",\"producer_seq\":" << pi.seq
++                   << ",\"producer_written_back\":"
++                   << (pi.writtenBack ? 1 : 0)
++                   << ",\"local_ready\":"
++                   << (inst->readySrcIdx(srcSlot) ? 1 : 0)
++                   << ",\"global_scoreboard_ready\":" << (globalNotReady ? 0 : 1)
++                   << ",\"dependency_registered\":0"
++                   << ",\"event_fingerprint\":\"m001:"
++                   << inst->threadNumber << ":" << inst->seqNum << ":"
++                   << srcSlot << ":" << s->flatIndex() << ":"
++                   << pi.epoch << "\"";
++                emitEvent("eligible_event", inst, ev.str());
++
++                if ((count_only || !faultEnabled) && appliedCount == 0) {
++                    // Control / golden pre-scan: no mutation.
++                } else if (!count_only && faultEnabled && appliedCount == 0 &&
++                           eligibleEvents == events_to_skip + 1) {
++                    int beforeReady = (int)inst->readyRegs;
++                    inst->markSrcRegReady(srcSlot);
++                    m001TargetSeq = inst->seqNum;
++                    m001TargetSrc = srcSlot;
++                    m001ProducerSeq = pi.seq;
++                    m001FaultEventId = eventSeq + 1;
++                    ++appliedCount;
++                    ++faults_injected_count;
++                    std::ostringstream fi;
++                    fi << "\"parent_event_id\":" << eventSeq
++                       << ",\"fault_event_id\":" << m001FaultEventId
++                       << ",\"eligible_ordinal\":" << eligibleEvents
++                       << ",\"src_idx\":" << srcSlot
++                       << ",\"phys_tag\":" << (uint64_t)s->flatIndex()
++                       << ",\"allocation_epoch\":" << pi.epoch
++                       << ",\"producer_seq\":" << pi.seq
++                       << ",\"local_ready_before\":" << beforeReady
++                       << ",\"local_ready_after\":"
++                       << (int)inst->readyRegs
++                       << ",\"num_src\":" << (int)inst->numSrcRegs()
++                       << ",\"global_scoreboard_ready\":0"
++                       << ",\"prf_modified\":0"
++                       << ",\"mapping_modified\":0"
++                       << ",\"mutation_count\":1";
++                    emitEvent("fault_inject", inst, fi.str());
++                }
++            }
++        }
++
++        // Register this instruction's destinations as the current producers.
++        for (auto &d : newDests) {
++            ISUProducerInfo pi;
++            pi.seq = inst->seqNum;
++            pi.epoch = d.second;
++            pi.insertTick = curTick();
++            pi.insertEventId = lastEventBySeq[inst->seqNum];
++            producerByPhys[d.first] = pi;
++        }
++    }
++
++    void
++    CHAOSIQ::isuNoteDependency(const o3::DynInstPtr &inst, int srcIdx,
++                               bool localReady, bool globalReady)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !inst) return;
++        if (srcIdx < 0 || srcIdx >= (int)inst->numSrcRegs()) return;
++        PhysRegIdPtr s = inst->renamedSrcIdx(srcIdx);
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"src_idx\":" << srcIdx
++          << ",\"phys_tag\":" << (s ? (uint64_t)s->flatIndex() : 0)
++          << ",\"local_ready\":" << (localReady ? 1 : 0)
++          << ",\"global_scoreboard_ready\":" << (globalReady ? 1 : 0)
++          << ",\"dependency_registered\":"
++          << ((!localReady && !globalReady) ? 1 : 0);
++        emitEvent("dependency", inst, o.str());
++    }
++
++    bool
++    CHAOSIQ::isuMaybeDeferWake(ThreadID tid, const o3::DynInstPtr &dep,
++                               RegIndex destFlat)
++    {
++        if (!isM002Mode() || !dep) return false;
++        if (dep->isSquashed() || dep->isIssued()) return false;
++
++        int unready = 0, srcIdx = -1;
++        for (int i = 0; i < (int)dep->numSrcRegs(); ++i) {
++            PhysRegIdPtr s = dep->renamedSrcIdx(i);
++            if (!s || s->isAlwaysReady()) continue;
++            if (!dep->readySrcIdx(i)) {
++                ++unready;
++                srcIdx = i;
++            }
++        }
++        if (unready != 1 || srcIdx < 0) return false;
++        PhysRegIdPtr s = dep->renamedSrcIdx(srcIdx);
++        if (!s || s->classValue() != VecRegClass) return false;
++        if (!dep->isVector()) return false;
++        if (targetPc != 0 && dep->pcState().instAddr() != targetPc)
++            return false;
++        if (s->flatIndex() != destFlat) return false;
++
++        ++eligibleEvents;
++        ++eligible_count;
++        auto pit = producerByPhys.find(s->flatIndex());
++        uint64_t producerSeq = pit != producerByPhys.end() ? pit->second.seq : 0;
++        uint64_t producerEpoch = pit != producerByPhys.end()
++                               ? pit->second.epoch : 0;
++        std::ostringstream ev;
++        ev << "\"parent_event_id\":"
++           << (lastEventBySeq.count(dep->seqNum)
++                 ? lastEventBySeq[dep->seqNum] : 0)
++           << ",\"eligible_event_id\":" << eventSeq
++           << ",\"eligible_ordinal\":" << eligibleEvents
++           << ",\"producer_seq\":" << producerSeq
++           << ",\"consumer_seq\":" << dep->seqNum
++           << ",\"src_idx\":" << srcIdx
++           << ",\"phys_tag\":" << (uint64_t)s->flatIndex()
++           << ",\"allocation_epoch\":" << producerEpoch
++           << ",\"global_ready_tick\":" << curTick()
++           << ",\"local_ready\":0"
++           << ",\"dependency_popped\":1"
++           << ",\"event_fingerprint\":\"m002:"
++           << tid << ":" << dep->seqNum << ":" << srcIdx << ":"
++           << s->flatIndex() << ":" << producerEpoch << "\"";
++        emitEvent("eligible_event", dep, ev.str());
++
++        if ((count_only || !faultEnabled) || appliedCount > 0)
++            return false;
++        if (eligibleEvents != events_to_skip + 1)
++            return false;
++
++        uint64_t eid = eventSeq + 1;
++        Tick due = curTick() + (Tick)m002DelayCycles * cpuPeriod();
++        auto *pe = new ISUPendingWakeEvent(this, dep, srcIdx,
++                                           s->flatIndex(), producerEpoch,
++                                           eid, due);
++        pendingWakes[eid] = pe;
++        ++pendingCreated;
++        ++appliedCount;
++        ++faults_injected_count;
++        schedule(pe, due);
++        std::ostringstream fi;
++        fi << "\"parent_event_id\":" << eventSeq
++           << ",\"fault_event_id\":" << eid
++           << ",\"eligible_ordinal\":" << eligibleEvents
++           << ",\"producer_seq\":" << producerSeq
++           << ",\"consumer_seq\":" << dep->seqNum
++           << ",\"src_idx\":" << srcIdx
++           << ",\"phys_tag\":" << (uint64_t)s->flatIndex()
++           << ",\"allocation_epoch\":" << producerEpoch
++           << ",\"global_ready_tick\":" << curTick()
++           << ",\"pending_event_id\":" << eid
++           << ",\"due_tick\":" << due
++           << ",\"delay_cycles\":" << m002DelayCycles
++           << ",\"mutation_count\":1";
++        emitEvent("fault_inject", dep, fi.str());
++        return true;
++    }
++
++    void
++    CHAOSIQ::isuReleasePending(ISUPendingWakeEvent *ev)
++    {
++        if (!ev || ev->released || ev->cancelled) return;
++        ev->released = true;
++        ev->releaseTick = curTick();
++        pendingWakes.erase(ev->eventId);
++
++        std::ostringstream o;
++        o << "\"parent_event_id\":" << ev->eventId
++          << ",\"pending_event_id\":" << ev->eventId
++          << ",\"due_tick\":" << ev->dueTick
++          << ",\"release_tick\":" << curTick()
++          << ",\"delay_ticks\":" << (curTick() - ev->dueTick)
++          << ",\"physical_delay_cycles\":"
++          << ((cpuPeriod() ? (curTick() - ev->dueTick) / cpuPeriod() : 0))
++          << ",\"src_idx\":" << ev->srcIdx
++          << ",\"phys_tag\":" << ev->physTag
++          << ",\"allocation_epoch\":" << ev->epoch;
++        if (!ev->consumer || ev->consumer->isSquashed()) {
++            ev->cancelled = true;
++            ++pendingCancelled;
++            o << ",\"release_status\":\"cancelled_squashed\"";
++            emitEvent("wake_release_cancel", ev->consumer, o.str());
++            return;
++        }
++        if (ev->consumer->isIssued()) {
++            ev->cancelled = true;
++            ++pendingCancelled;
++            o << ",\"release_status\":\"cancelled_already_issued\"";
++            emitEvent("wake_release_cancel", ev->consumer, o.str());
++            return;
++        }
++        ++pendingReleased;
++        o << ",\"release_status\":\"released_once\"";
++        emitEvent("wake_release", ev->consumer, o.str());
++        if (iq)
++            iq->wakePendingSrc(ev->consumer, ev->srcIdx);
++    }
++
++    void
++    CHAOSIQ::isuCancelPending(ThreadID tid, InstSeqNum squashedSeqNum)
++    {
++        std::vector<ISUPendingWakeEvent *> to_cancel;
++        for (auto &kv : pendingWakes) {
++            auto *ev = kv.second;
++            if (!ev || ev->released || ev->cancelled) continue;
++            if (!ev->consumer) { to_cancel.push_back(ev); continue; }
++            if (ev->consumer->threadNumber == tid &&
++                ev->consumer->seqNum > squashedSeqNum) {
++                to_cancel.push_back(ev);
++            }
++        }
++        for (auto *ev : to_cancel) {
++            ev->cancelled = true;
++            if (ev->scheduled()) ev->squash();
++            pendingWakes.erase(ev->eventId);
++            ++pendingCancelled;
++            std::ostringstream o;
++            o << "\"parent_event_id\":" << ev->eventId
++              << ",\"pending_event_id\":" << ev->eventId
++              << ",\"due_tick\":" << ev->dueTick
++              << ",\"cancel_tick\":" << curTick()
++              << ",\"squashed_seq\":" << squashedSeqNum
++              << ",\"src_idx\":" << ev->srcIdx
++              << ",\"phys_tag\":" << ev->physTag
++              << ",\"allocation_epoch\":" << ev->epoch
++              << ",\"release_status\":\"cancelled_squash\"";
++            emitEvent("wake_release_cancel", ev->consumer, o.str());
++        }
++    }
++
++    bool
++    CHAOSIQ::isuMaybeSkipLoad(const o3::DynInstPtr &inst,
++                              unsigned totalIssued, unsigned totalWidth,
++                              o3::FUPool *pool)
++    {
++        if (!isM003Mode() || !inst || !iq) return false;
++        if (!inst->isLoad() || inst->isAtomic() || inst->isStore() ||
++            inst->strictlyOrdered() || inst->isSquashed())
++            return false;
++        if (inst->opClass() != MemReadOp) return false;
++        if (targetPc != 0 && inst->pcState().instAddr() != targetPc)
++            return false;
++        if (totalIssued >= totalWidth) return false;
++        if (iq->memDepsFor(inst) != 0) return false;
++        if (!pool || !pool->hasFreeUnit(inst->opClass())) return false;
++
++        ++eligibleEvents;
++        ++eligible_count;
++        std::ostringstream ev;
++        ev << "\"parent_event_id\":"
++           << (lastEventBySeq.count(inst->seqNum)
++                 ? lastEventBySeq[inst->seqNum] : 0)
++           << ",\"eligible_event_id\":" << eventSeq
++           << ",\"eligible_ordinal\":" << eligibleEvents
++           << ",\"target_seq\":" << inst->seqNum
++           << ",\"ready_class\":\"" << opClassName(inst->opClass()) << "\""
++           << ",\"mem_dep\":0"
++           << ",\"issue_budget_remaining\":" << (totalWidth - totalIssued)
++           << ",\"fu_available\":1"
++           << ",\"event_fingerprint\":\"m003:"
++           << inst->threadNumber << ":" << inst->seqNum << "\"";
++        emitEvent("eligible_event", inst, ev.str());
++
++        if ((count_only || !faultEnabled) || appliedCount > 0)
++            return false;
++        if (eligibleEvents != events_to_skip + 1)
++            return false;
++
++        m003TargetSeq = inst->seqNum;
++        m003SkipEventId = eventSeq + 1;
++        m003ReselectLogged = false;
++        ++appliedCount;
++        ++faults_injected_count;
++        std::ostringstream fi;
++        fi << "\"parent_event_id\":" << eventSeq
++           << ",\"fault_event_id\":" << m003SkipEventId
++           << ",\"eligible_ordinal\":" << eligibleEvents
++           << ",\"target_seq\":" << inst->seqNum
++           << ",\"ready_class\":\"" << opClassName(inst->opClass()) << "\""
++           << ",\"ready_queue_size\":"
++           << iq->readyQueueSize(inst->opClass())
++           << ",\"ready_top_seq\":" << iq->readyTopSeq(inst->opClass())
++           << ",\"mem_dep\":0"
++           << ",\"issue_budget_remaining\":" << (totalWidth - totalIssued)
++           << ",\"fu_available\":1"
++           << ",\"mutation_count\":1";
++        emitEvent("fault_inject", inst, fi.str());
++        return true;
++    }
++
++    void
++    CHAOSIQ::isuNoteSkipAfter(const o3::DynInstPtr &inst,
++                              unsigned readySize, uint64_t topSeq)
++    {
++        if (!isM003Mode() || !traceEnabled || !inst) return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":" << m003SkipEventId
++          << ",\"target_seq\":" << inst->seqNum
++          << ",\"ready_queue_size_after\":" << readySize
++          << ",\"ready_top_seq_after\":" << topSeq
++          << ",\"queue_mutated\":0"
++          << ",\"popped\":0,\"erased\":0"
++          << ",\"issue_budget_consumed\":0"
++          << ",\"fu_reserved\":0";
++        emitEvent("select_skip", inst, o.str());
++    }
++
++    void
++    CHAOSIQ::isuNoteReselectIssue(const o3::DynInstPtr &inst)
++    {
++        if (!isM003Mode() || !traceEnabled || !inst) return;
++        if (m003TargetSeq != inst->seqNum || m003ReselectLogged) return;
++        m003ReselectLogged = true;
++        std::ostringstream o;
++        o << "\"parent_event_id\":" << m003SkipEventId
++          << ",\"target_seq\":" << inst->seqNum
++          << ",\"same_dyninst_seq_reselected\":1"
++          << ",\"tick\":" << curTick();
++        emitEvent("select_reselect", inst, o.str());
++    }
++
++    void
++    CHAOSIQ::isuMaybeRouteFU(const o3::DynInstPtr &inst, OpClass &fuClass,
++                             o3::FUPool *pool, unsigned totalIssued,
++                             unsigned totalWidth)
++    {
++        if (!isM004Mode() || !inst || !pool) return;
++        if (fuClass != IntAluOp || inst->opClass() != IntAluOp) return;
++        if (inst->isMemRef() || inst->isControl() || inst->isSquashed())
++            return;
++        if (targetPc != 0 && inst->pcState().instAddr() != targetPc)
++            return;
++        if (totalIssued >= totalWidth) return;
++        if (!pool->hasFreeUnit(IntMultOp)) return;
++        if (pool->peekUnit(IntAluOp) != m004NormalFuIndex) return;
++
++        ++eligibleEvents;
++        ++eligible_count;
++        std::ostringstream ev;
++        ev << "\"parent_event_id\":"
++           << (lastEventBySeq.count(inst->seqNum)
++                 ? lastEventBySeq[inst->seqNum] : 0)
++           << ",\"eligible_event_id\":" << eventSeq
++           << ",\"eligible_ordinal\":" << eligibleEvents
++           << ",\"target_seq\":" << inst->seqNum
++           << ",\"raw_op_class\":\"" << opClassName(inst->opClass()) << "\""
++           << ",\"request_class_before\":\"" << opClassName(fuClass) << "\""
++           << ",\"normal_fu_index\":" << m004NormalFuIndex
++           << ",\"shared_fu_index\":" << m004SharedFuIndex
++           << ",\"normal_fu_name\":\""
++           << jsonEscape(pool->unitName(m004NormalFuIndex)) << "\""
++           << ",\"shared_fu_name\":\""
++           << jsonEscape(pool->unitName(m004SharedFuIndex)) << "\""
++           << ",\"shared_available\":1"
++           << ",\"event_fingerprint\":\"m004:"
++           << inst->threadNumber << ":" << inst->seqNum << "\"";
++        emitEvent("eligible_event", inst, ev.str());
++
++        if ((count_only || !faultEnabled) || appliedCount > 0)
++            return;
++        if (eligibleEvents != events_to_skip + 1)
++            return;
++
++        OpClass before = fuClass;
++        fuClass = IntMultOp;
++        m004TargetSeq = inst->seqNum;
++        m004RouteEventId = eventSeq + 1;
++        ++appliedCount;
++        ++faults_injected_count;
++        std::ostringstream fi;
++        fi << "\"parent_event_id\":" << eventSeq
++           << ",\"fault_event_id\":" << m004RouteEventId
++           << ",\"eligible_ordinal\":" << eligibleEvents
++           << ",\"target_seq\":" << inst->seqNum
++           << ",\"raw_op_class\":\"" << opClassName(inst->opClass()) << "\""
++           << ",\"request_class_before\":\"" << opClassName(before) << "\""
++           << ",\"request_class_after\":\"" << opClassName(fuClass) << "\""
++           << ",\"normal_fu_index\":" << m004NormalFuIndex
++           << ",\"shared_fu_index\":" << m004SharedFuIndex
++           << ",\"mutation_count\":1";
++        emitEvent("fault_inject", inst, fi.str());
++    }
++
++    void
++    CHAOSIQ::isuNoteFUGrant(const o3::DynInstPtr &inst, OpClass rawOpClass,
++                            OpClass requestClass, int fuIdx, Cycles opLatency,
++                            bool pipelined, o3::FUPool *pool)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !inst) return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"target_seq\":" << inst->seqNum
++          << ",\"raw_op_class\":\"" << opClassName(rawOpClass) << "\""
++          << ",\"request_class\":\"" << opClassName(requestClass) << "\""
++          << ",\"granted_fu_id\":" << fuIdx
++          << ",\"granted_fu_name\":\""
++          << jsonEscape(pool ? pool->unitName(fuIdx) : "N/A") << "\""
++          << ",\"grant_valid\":" << (fuIdx >= 0 ? 1 : 0)
++          << ",\"op_latency\":" << opLatency
++          << ",\"pipelined\":" << (pipelined ? 1 : 0)
++          << ",\"issue_tick\":" << curTick();
++        emitEvent("fu_grant", inst, o.str());
++
++        if (isM004Mode() && inst->seqNum == m004TargetSeq) {
++            bool valid = (fuIdx == m004SharedFuIndex);
++            if (valid) ++activationValid; else ++activationInvalid;
++            std::ostringstream a;
++            a << "\"parent_event_id\":" << m004RouteEventId
++              << ",\"target_seq\":" << inst->seqNum
++              << ",\"granted_fu_id\":" << fuIdx
++              << ",\"granted_fu_name\":\""
++              << jsonEscape(pool ? pool->unitName(fuIdx) : "N/A") << "\""
++              << ",\"expected_shared_fu_id\":" << m004SharedFuIndex
++              << ",\"actual_grant_is_shared\":" << (valid ? 1 : 0)
++              << ",\"op_latency\":" << opLatency
++              << ",\"pipelined\":" << (pipelined ? 1 : 0);
++            emitEvent("m004_activation", inst, a.str());
++        }
++    }
++
++    void
++    CHAOSIQ::isuNoteFUComplete(const o3::DynInstPtr &inst, int fuIdx,
++                               o3::FUPool *pool, bool free)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !inst) return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"target_seq\":" << inst->seqNum
++          << ",\"granted_fu_id\":" << fuIdx
++          << ",\"granted_fu_name\":\""
++          << jsonEscape(pool ? pool->unitName(fuIdx) : "N/A") << "\""
++          << ",\"complete_tick\":" << curTick()
++          << ",\"free\":" << (free ? 1 : 0);
++        emitEvent("fu_complete", inst, o.str());
++    }
++
++    void
++    CHAOSIQ::isuNoteFUFree(const o3::DynInstPtr &inst, int fuIdx,
++                           o3::FUPool *pool)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !inst) return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"target_seq\":" << inst->seqNum
++          << ",\"granted_fu_id\":" << fuIdx
++          << ",\"granted_fu_name\":\""
++          << jsonEscape(pool ? pool->unitName(fuIdx) : "N/A") << "\""
++          << ",\"free_tick\":" << curTick();
++        emitEvent("fu_free", inst, o.str());
++    }
++
++    void
++    CHAOSIQ::isuBeforeExecute(const o3::DynInstPtr &inst)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !inst) return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"target_seq\":" << inst->seqNum
++          << ",\"execute_start_tick\":" << curTick()
++          << ",\"src_values\":[";
++        for (int i = 0; i < (int)inst->numSrcRegs(); ++i) {
++            if (i) o << ",";
++            o << valueJson(inst, true, i);
++        }
++        o << "]";
++        if (isM001Mode() && inst->seqNum == m001TargetSeq &&
++            m001TargetSrc >= 0 && m001TargetSrc < (int)inst->numSrcRegs()) {
++            PhysRegIdPtr s = inst->renamedSrcIdx(m001TargetSrc);
++            auto pit = s ? producerByPhys.find(s->flatIndex())
++                         : producerByPhys.end();
++            auto *tgtcpu = dynamic_cast<o3::CPU *>(cpu);
++            if (tgtcpu && s && s->classValue() == IntRegClass) {
++                m001SValue = tgtcpu->getReg(s, inst->threadNumber);
++                m001SValid = true;
++                m001ReadTick = curTick();
++                m001ReadEventId = eventSeq + 1;
++            }
++            o << ",\"m001_actual_operand_S\":" << valueJson(inst, true, m001TargetSrc)
++              << ",\"m001_operand_read_tick\":" << curTick()
++              << ",\"m001_operand_read_event_id\":" << m001ReadEventId;
++            if (pit != producerByPhys.end()) {
++                o << ",\"producer_seq\":" << pit->second.seq
++                  << ",\"producer_executed\":"
++                  << (pit->second.executed ? 1 : 0)
++                  << ",\"producer_execute_tick\":"
++                  << pit->second.executeTick
++                  << ",\"producer_writeback_tick\":"
++                  << pit->second.writebackTick
++                  << ",\"producer_written_back\":"
++                  << (pit->second.writtenBack ? 1 : 0)
++                  << ",\"allocation_epoch\":" << pit->second.epoch
++                  << ",\"m001_producer_correct_P\":"
++                  << (pit->second.scalarValid
++                        ? ("\"0x" + ([&]{
++                              std::ostringstream h; h << std::hex
++                                  << pit->second.scalarValue; return h.str();
++                          })() + "\"")
++                        : "null");
++                if (pit->second.scalarValid && s &&
++                    s->classValue() == IntRegClass) {
++                    auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
++                    RegVal sv = o3cpu->getReg(s, inst->threadNumber);
++                    o << ",\"m001_S_equals_P\":"
++                      << (sv == pit->second.scalarValue ? 1 : 0);
++                }
++            }
++        }
++        emitEvent("operand_read", inst, o.str());
++    }
++
++    void
++    CHAOSIQ::isuAfterExecute(const o3::DynInstPtr &inst)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !inst) return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"target_seq\":" << inst->seqNum
++          << ",\"execute_done_tick\":" << curTick()
++          << ",\"fault\":" << (inst->getFault() == NoFault ? 0 : 1)
++          << ",\"dest_values\":[";
++        for (int i = 0; i < (int)inst->numDestRegs(); ++i) {
++            if (i) o << ",";
++            o << valueJson(inst, false, i);
++        }
++        o << "]";
++        emitEvent("execute_done", inst, o.str());
++        if (isM001Mode() && inst->seqNum == m001TargetSeq &&
++            inst->numDestRegs() > 0) {
++            PhysRegIdPtr d0 = inst->renamedDestIdx(0);
++            auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
++            if (o3cpu && d0 && d0->classValue() == IntRegClass) {
++                m001ResultValue = o3cpu->getReg(d0, inst->threadNumber);
++                m001ResultValid = true;
++            }
++        }
++
++        for (int i = 0; i < (int)inst->numDestRegs(); ++i) {
++            PhysRegIdPtr d = inst->renamedDestIdx(i);
++            if (!d || d->isAlwaysReady()) continue;
++            auto it = producerByPhys.find(d->flatIndex());
++            if (it != producerByPhys.end() && it->second.seq == inst->seqNum) {
++                it->second.executed = true;
++                it->second.executeTick = curTick();
++                it->second.executeEventId = lastEventBySeq[inst->seqNum];
++                if (d->classValue() == IntRegClass) {
++                    auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
++                    it->second.scalarValue =
++                        o3cpu->getReg(d, inst->threadNumber);
++                    it->second.scalarValid = true;
++                } else {
++                    auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
++                    std::array<uint8_t, 256> buf{};
++                    o3cpu->getReg(d, buf.data(), inst->threadNumber);
++                    it->second.vecValue = buf;
++                    it->second.vecValid = true;
++                }
++            }
++        }
++    }
++
++    void
++    CHAOSIQ::isuWriteback(const o3::DynInstPtr &inst)
++    {
++        if (!isISUFormalMode() || !inst) return;
++        if (traceEnabled) {
++            std::ostringstream o;
++            o << "\"parent_event_id\":"
++              << (lastEventBySeq.count(inst->seqNum)
++                    ? lastEventBySeq[inst->seqNum] : 0)
++              << ",\"target_seq\":" << inst->seqNum
++              << ",\"writeback_tick\":" << curTick();
++            emitEvent("writeback", inst, o.str());
++        }
++        for (int i = 0; i < (int)inst->numDestRegs(); ++i) {
++            PhysRegIdPtr d = inst->renamedDestIdx(i);
++            if (!d || d->isAlwaysReady()) continue;
++            auto it = producerByPhys.find(d->flatIndex());
++            if (it != producerByPhys.end() && it->second.seq == inst->seqNum) {
++                it->second.writtenBack = true;
++                it->second.writebackTick = curTick();
++                it->second.writebackEventId = lastEventBySeq[inst->seqNum];
++            }
++        }
++        if (isM001Mode() && inst->seqNum == m001ProducerSeq)
++            emitM001Compare("producer_writeback");
++    }
++
++    void
++    CHAOSIQ::isuCommit(const o3::DynInstPtr &inst)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !inst) return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"target_seq\":" << inst->seqNum
++          << ",\"commit_tick\":" << curTick()
++          << ",\"arch_state_visible\":1";
++        emitEvent("commit", inst, o.str());
++        if (isM001Mode() && inst->seqNum == m001TargetSeq)
++            emitM001Compare("consumer_commit");
++    }
++
++    void
++    CHAOSIQ::isuBranchResolve(const o3::DynInstPtr &branch, bool mispredicted,
++                              const PCStateBase &predTarget,
++                              const PCStateBase &actualTarget,
++                              const PCStateBase &redirectTarget,
++                              InstSeqNum squashedSeq)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !traceBranch || !branch)
++            return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(branch->seqNum)
++                ? lastEventBySeq[branch->seqNum] : 0)
++          << ",\"branch_seq\":" << branch->seqNum
++          << ",\"branch_pc\":\"0x" << std::hex
++          << branch->pcState().instAddr() << std::dec << "\""
++          << ",\"mispredicted\":" << (mispredicted ? 1 : 0)
++          << ",\"pred_taken\":" << (branch->readPredTaken() ? 1 : 0)
++          << ",\"actual_taken\":" << (branch->pcState().branching() ? 1 : 0)
++          << ",\"pred_target\":\"0x" << std::hex
++          << predTarget.instAddr() << std::dec << "\""
++          << ",\"actual_target\":\"0x" << std::hex
++          << actualTarget.instAddr() << std::dec << "\""
++          << ",\"redirect_pc\":\"0x" << std::hex
++          << redirectTarget.instAddr() << std::dec << "\""
++          << ",\"squashed_seq\":" << squashedSeq
++          << ",\"squash_tick\":" << curTick();
++        emitEvent("branch_resolve", branch, o.str());
++    }
++
++    void
++    CHAOSIQ::isuLSURequest(const o3::DynInstPtr &inst, bool isLoad,
++                           Addr vaddr, unsigned size, unsigned flags)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !traceLSU || !inst)
++            return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"lsu_stage\":\"request\""
++          << ",\"is_load\":" << (isLoad ? 1 : 0)
++          << ",\"vaddr\":\"0x" << std::hex << vaddr << std::dec << "\""
++          << ",\"size\":" << size
++          << ",\"flags\":" << flags
++          << ",\"request_tick\":" << curTick();
++        emitEvent("lsu_request", inst, o.str());
++    }
++
++    void
++    CHAOSIQ::isuLSUExecute(const o3::DynInstPtr &inst, Addr vaddr, Addr paddr,
++                           unsigned size)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !traceLSU || !inst)
++            return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"lsu_stage\":\"execute_load\""
++          << ",\"vaddr\":\"0x" << std::hex << vaddr << std::dec << "\""
++          << ",\"paddr\":\"0x" << std::hex << paddr << std::dec << "\""
++          << ",\"size\":" << size
++          << ",\"execute_tick\":" << curTick();
++        emitEvent("lsu_execute", inst, o.str());
++    }
++
++    void
++    CHAOSIQ::isuLSUResponse(const o3::DynInstPtr &inst, Addr paddr,
++                            unsigned size, bool isRead, bool writeback,
++                            const uint8_t *data)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !traceLSU || !inst)
++            return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"lsu_stage\":\"response\""
++          << ",\"paddr\":\"0x" << std::hex << paddr << std::dec << "\""
++          << ",\"size\":" << size
++          << ",\"is_read\":" << (isRead ? 1 : 0)
++          << ",\"writeback_to_reg\":" << (writeback ? 1 : 0)
++          << ",\"response_tick\":" << curTick();
++        if (data && isRead && size > 0) {
++            o << ",\"data_hex\":\"";
++            unsigned n = std::min<unsigned>(size, 16);
++            for (unsigned i = 0; i < n; ++i) {
++                static const char *hex = "0123456789abcdef";
++                o << hex[(data[i] >> 4) & 0xf] << hex[data[i] & 0xf];
++            }
++            o << "\"";
++        }
++        emitEvent("lsu_response", inst, o.str());
++    }
++
++    void
++    CHAOSIQ::isuLSUWriteback(const o3::DynInstPtr &inst, Addr paddr,
++                             unsigned size, const uint8_t *data)
++    {
++        if (!isISUFormalMode() || !traceEnabled || !traceLSU || !inst)
++            return;
++        std::ostringstream o;
++        o << "\"parent_event_id\":"
++          << (lastEventBySeq.count(inst->seqNum)
++                ? lastEventBySeq[inst->seqNum] : 0)
++          << ",\"lsu_stage\":\"writeback\""
++          << ",\"paddr\":\"0x" << std::hex << paddr << std::dec << "\""
++          << ",\"size\":" << size
++          << ",\"writeback_tick\":" << curTick();
++        if (data && size > 0) {
++            o << ",\"data_hex\":\"";
++            unsigned n = std::min<unsigned>(size, 16);
++            for (unsigned i = 0; i < n; ++i) {
++                static const char *hex = "0123456789abcdef";
++                o << hex[(data[i] >> 4) & 0xf] << hex[data[i] & 0xf];
++            }
++            o << "\"";
++        }
++        emitEvent("lsu_writeback", inst, o.str());
++    }
++
++    void
++    CHAOSIQ::emitM001Compare(const char *site)
++    {
++        if (!isM001Mode() || m001CompareEmitted || !m001SValid)
++            return;
++        const ISUProducerInfo *pi = nullptr;
++        for (auto &kv : producerByPhys) {
++            if (kv.second.seq == m001ProducerSeq &&
++                kv.second.scalarValid) {
++                pi = &kv.second;
++                break;
++            }
++        }
++        if (!pi) return;
++        m001CompareEmitted = true;
++        std::ostringstream o;
++        o << "\"parent_event_id\":" << m001ReadEventId
++          << ",\"compare_site\":\"" << site << "\""
++          << ",\"consumer_seq\":" << m001TargetSeq
++          << ",\"producer_seq\":" << m001ProducerSeq
++          << ",\"src_idx\":" << m001TargetSrc
++          << ",\"actual_S\":\"0x" << std::hex << m001SValue << std::dec
++          << "\",\"correct_P\":\"0x" << std::hex
++          << pi->scalarValue << std::dec << "\""
++          << ",\"s_equals_p\":" << (m001SValue == pi->scalarValue ? 1 : 0)
++          << ",\"operand_read_tick\":" << m001ReadTick
++          << ",\"operand_read_event_id\":" << m001ReadEventId
++          << ",\"producer_execute_tick\":" << pi->executeTick
++          << ",\"producer_writeback_tick\":" << pi->writebackTick
++          << ",\"producer_writeback_event_id\":" << pi->writebackEventId
++          << ",\"read_before_writeback\":"
++          << ((pi->writebackTick == 0 || m001ReadTick < pi->writebackTick)
++                ? 1 : 0)
++          << ",\"consumer_result\":\"0x" << std::hex
++          << (m001ResultValid ? m001ResultValue : 0) << std::dec << "\""
++          << ",\"consumer_result_valid\":" << (m001ResultValid ? 1 : 0)
++          << ",\"event_order\":" << eventOrder;
++        emitRunEvent("m001_s_p_compare", o.str());
++    }
++
++    void
++    CHAOSIQ::isuSquash(ThreadID tid, InstSeqNum squashedSeqNum)
++    {
++        if (!isISUFormalMode()) return;
++        if (traceEnabled) {
++            std::ostringstream o;
++            o << "\"squashed_seq\":" << squashedSeqNum
++              << ",\"thread\":" << (unsigned)tid
++              << ",\"squash_tick\":" << curTick();
++            emitRunEvent("squash", o.str());
++        }
++        isuCancelPending(tid, squashedSeqNum);
++    }
++
++
+     void
+     CHAOSIQ::startup() {
+         SimObject::startup();
+@@ -866,14 +1981,47 @@ namespace gem5
+         }
+         // SELF-ATTACH: IEW.instQueue.chaosIQ = this.
+         o3cpu->o3IEW().instQueue.setChaosIQ(this);
++        o3cpu->setChaosIQ(this);
++        iq = &o3cpu->o3IEW().instQueue;
++        if (traceEnabled) {
++            std::ostringstream o;
++            o << "\"fault_enabled\":" << (faultEnabled ? 1 : 0)
++              << ",\"count_only\":" << (count_only ? 1 : 0)
++              << ",\"events_to_skip\":" << events_to_skip
++              << ",\"mode\":\"" << (int)fi_mode << "\""
++              << ",\"trace_version\":\"isu-5x3-v1\"";
++            emitRunEvent("run_start", o.str());
++        }
+         // v1.1 Phase 8.2: print CHAOS_ELIGIBLE_COUNT at sim exit (the
+         // destructor may not run before gem5's exit path tears everything
+         // down; the exit callback always fires).
+-        if (count_only) {
++        if (count_only || isISUFormalMode()) {
+             registerExitCallback([this]() {
+-                if (log_stream && log_stream->stream())
++                for (auto &kv : pendingWakes) {
++                    if (kv.second && !kv.second->released &&
++                        !kv.second->cancelled) {
++                        ++pendingDangling;
++                    }
++                }
++                if (traceEnabled) {
++                    std::ostringstream o;
++                    o << "\"eligible_events\":" << eligibleEvents
++                      << ",\"fault_applied_count\":" << appliedCount
++                      << ",\"mutation_count\":" << appliedCount
++                      << ",\"pending_created\":" << pendingCreated
++                      << ",\"pending_released\":" << pendingReleased
++                      << ",\"pending_cancelled\":" << pendingCancelled
++                      << ",\"pending_dangling\":" << pendingDangling
++                      << ",\"activation_valid\":" << activationValid
++                      << ",\"activation_invalid\":" << activationInvalid;
++                    emitRunEvent("run_end", o.str());
++                    if (trace_stream && trace_stream->stream())
++                        trace_stream->stream()->flush();
++                }
++                if (log_stream && log_stream->stream()) {
+                     *(log_stream->stream()) << "CHAOS_ELIGIBLE_COUNT="
+-                        << eligible_count << std::endl;
++                        << eligibleEvents << std::endl;
++                }
+             });
+         }
+     }
+diff --git a/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.hh b/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.hh
+index 9f1759a1..d82e7787 100644
+--- a/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.hh
++++ b/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.hh
+@@ -1,13 +1,17 @@
+ #ifndef __CPU_O3_CHAOS_IQ_HH__
+ #define __CPU_O3_CHAOS_IQ_HH__
+ 
++#include <array>
+ #include <deque>
++#include <map>
+ #include <random>
+ #include <string>
++#include <unordered_map>
+ #include <vector>
+ 
+ #include "params/CHAOSIQ.hh"
+ #include "sim/sim_object.hh"
++#include "sim/eventq.hh"
+ #include "base/output.hh"
+ #include "base/types.hh"
+ #include "cpu/base.hh"
+@@ -17,10 +21,54 @@
+ 
+ namespace gem5 { namespace o3 { class CPU; } }
+ namespace gem5 { namespace o3 { class InstructionQueue; } }
++namespace gem5 { namespace o3 { class FUPool; } }
++class PCStateBase;
+ 
+ namespace gem5
+ {
+ 
++struct ISUProducerInfo
++{
++    uint64_t seq = 0;
++    uint64_t epoch = 0;
++    uint64_t insertEventId = 0;
++    uint64_t executeEventId = 0;
++    uint64_t writebackEventId = 0;
++    Tick insertTick = 0;
++    Tick executeTick = 0;
++    Tick writebackTick = 0;
++    bool executed = false;
++    bool writtenBack = false;
++    bool scalarValid = false;
++    uint64_t scalarValue = 0;
++    bool vecValid = false;
++    std::array<uint8_t, 256> vecValue{};
++};
++
++class CHAOSIQ;
++
++class ISUPendingWakeEvent : public Event
++{
++  public:
++    ISUPendingWakeEvent(CHAOSIQ *owner, const o3::DynInstPtr &consumer,
++                        int srcIdx, uint64_t physTag, uint64_t epoch,
++                        uint64_t eventId, Tick dueTick);
++    void process() override;
++    const char *description() const override
++    { return "ISU M002 pending wake release"; }
++
++    CHAOSIQ *owner = nullptr;
++    o3::DynInstPtr consumer;
++    int srcIdx = -1;
++    uint64_t physTag = 0;
++    uint64_t epoch = 0;
++    uint64_t eventId = 0;
++    Tick dueTick = 0;
++    Tick releaseTick = 0;
++    bool released = false;
++    bool cancelled = false;
++};
++
+ class CHAOSIQ : public SimObject
+ {
+   public:
+@@ -121,6 +169,83 @@ class CHAOSIQ : public SimObject
+     void maybeMisrouteFU(const o3::DynInstPtr &issuing_inst,
+                          OpClass &fu_class);
+ 
++    // ------------------------------------------------------------------
++    // ISU 5x3 formal experiment hooks. These are separate from the legacy
++    // exploratory modes above and are only active for the isu_* modes.
++    // The caller (InstructionQueue / IEW / Commit / DynInst) owns the
++    // structural state; this injector owns only the frozen fault operation,
++    // eligibility counting and the JSONL evidence stream.
++
++    void isuAttach(o3::InstructionQueue *q) { iq = q; }
++
++    // IQ insert: lifecycle trace + M001 eligibility/mutation + producer map.
++    void isuOnInsert(ThreadID tid, const o3::DynInstPtr &inst);
++
++    // addToDependents: dependency-registration evidence for each source.
++    void isuNoteDependency(const o3::DynInstPtr &inst, int srcIdx,
++                           bool localReady, bool globalReady);
++
++    // wakeDependents: M002 target-only 4-cycle release deferral.
++    // Returns true when the caller must skip markSrcRegReady+addIfReady.
++    bool isuMaybeDeferWake(ThreadID tid, const o3::DynInstPtr &dep,
++                           RegIndex destFlat);
++
++    // scheduleReadyInsts: M003 one-traversal skip (no queue mutation).
++    bool isuMaybeSkipLoad(const o3::DynInstPtr &inst,
++                          unsigned totalIssued, unsigned totalWidth,
++                          o3::FUPool *pool);
++
++    // scheduleReadyInsts: post-skip observations (ready-list invariance,
++    // reselect of the same DynInst seq).
++    void isuNoteSkipAfter(const o3::DynInstPtr &inst,
++                          unsigned readySize, uint64_t topSeq);
++    void isuNoteReselectIssue(const o3::DynInstPtr &inst);
++
++    // scheduleReadyInsts: M004 local request-category route.
++    void isuMaybeRouteFU(const o3::DynInstPtr &inst, OpClass &fuClass,
++                         o3::FUPool *pool, unsigned totalIssued,
++                         unsigned totalWidth);
++
++    // scheduleReadyInsts: real FU grant / latency / pipeline observation.
++    void isuNoteFUGrant(const o3::DynInstPtr &inst, OpClass rawOpClass,
++                        OpClass requestClass, int fuIdx, Cycles opLatency,
++                        bool pipelined, o3::FUPool *pool);
++    void isuNoteFUComplete(const o3::DynInstPtr &inst, int fuIdx,
++                           o3::FUPool *pool, bool free);
++    void isuNoteFUFree(const o3::DynInstPtr &inst, int fuIdx,
++                       o3::FUPool *pool);
++
++    // Execution / writeback / commit / squash lifecycle.
++    void isuBeforeExecute(const o3::DynInstPtr &inst);
++    void isuAfterExecute(const o3::DynInstPtr &inst);
++    void isuWriteback(const o3::DynInstPtr &inst);
++    void isuCommit(const o3::DynInstPtr &inst);
++    void isuSquash(ThreadID tid, InstSeqNum squashedSeqNum);
++
++    // Branch-resolution evidence (C05). Called at the IEW mispredict site /
++    // squashDueToBranch redirect.
++    void isuBranchResolve(const o3::DynInstPtr &branch, bool mispredicted,
++                          const PCStateBase &predTarget,
++                          const PCStateBase &actualTarget,
++                          const PCStateBase &redirectTarget,
++                          InstSeqNum squashedSeq);
++
++    // LSU evidence (M003). Address/size are the LSQ view; data is the
++    // response payload observed at completeDataAccess/writeback.
++    void isuLSURequest(const o3::DynInstPtr &inst, bool isLoad, Addr vaddr,
++                       unsigned size, unsigned flags);
++    void isuLSUExecute(const o3::DynInstPtr &inst, Addr vaddr, Addr paddr,
++                       unsigned size);
++    void isuLSUResponse(const o3::DynInstPtr &inst, Addr paddr,
++                        unsigned size, bool isRead, bool writeback,
++                        const uint8_t *data);
++    void isuLSUWriteback(const o3::DynInstPtr &inst, Addr paddr,
++                         unsigned size, const uint8_t *data);
++
++    // Pending M002 lifecycle (called by ISUPendingWakeEvent / IQ squash).
++    void isuReleasePending(ISUPendingWakeEvent *ev);
++    void isuCancelPending(ThreadID tid, InstSeqNum squashedSeqNum);
++
+   private:
+     enum class Mode {
+         WakeOmit, SrcReadyBitflip, WakePhase,
+@@ -129,7 +254,9 @@ class CHAOSIQ : public SimObject
+         // W5.11 (D50-D54): the entry's source-tag field.
+         TagSwap, TagBitflip, TagBitflip2, TagStuck, TagStaleRead,
+         // W5.12 (D55): FU-class misroute at issue.
+-        DispatchMisroute
++        DispatchMisroute,
++        // ISU 5x3 formal models.
++        M001ReadyEarlyExact, M002WakeDefer4, M003SelectSkipOne, M004FURoute
+     };
+     static Mode stringToMode(const std::string &s);
+     Mode fi_mode;
+@@ -183,6 +310,86 @@ class CHAOSIQ : public SimObject
+     std::random_device rd;
+     OutputStream *log_stream = nullptr;
+ 
++    // ---- ISU 5x3 run identity / trace ----
++    o3::InstructionQueue *iq = nullptr;
++    std::string sampleRunId;
++    std::string modelId;
++    std::string contextId;
++    std::string timingId;
++    std::string faultId;
++    bool faultEnabled = false;
++    bool traceEnabled = false;
++    bool traceBranch = false;
++    bool traceLSU = false;
++    std::string traceFile;
++    OutputStream *trace_stream = nullptr;
++    uint64_t traceEvents = 0;
++    uint64_t eventOrder = 0;
++    uint64_t eventSeq = 0;
++    uint64_t eligibleEvents = 0;
++    uint64_t appliedCount = 0;
++    uint64_t activationValid = 0;
++    uint64_t activationInvalid = 0;
++    uint64_t pendingCreated = 0;
++    uint64_t pendingReleased = 0;
++    uint64_t pendingCancelled = 0;
++    uint64_t pendingDangling = 0;
++    int m002DelayCycles = 4;
++    int m004NormalFuIndex = 0;
++    int m004SharedFuIndex = 1;
++    Addr targetPc = 0;
++
++    // Producer identity by physical-register flat index (per allocation).
++    std::unordered_map<uint64_t, ISUProducerInfo> producerByPhys;
++    std::unordered_map<uint64_t, uint64_t> lastEventBySeq;
++    uint64_t allocationEpoch = 0;
++
++    // M001 target state.
++    uint64_t m001TargetSeq = 0;
++    int m001TargetSrc = -1;
++    uint64_t m001FaultEventId = 0;
++    uint64_t m001ProducerSeq = 0;
++    Tick m001ReadTick = 0;
++    uint64_t m001ReadEventId = 0;
++    bool m001SValid = false;
++    uint64_t m001SValue = 0;
++    bool m001ResultValid = false;
++    uint64_t m001ResultValue = 0;
++    bool m001CompareEmitted = false;
++
++    // M003 target state.
++    uint64_t m003TargetSeq = 0;
++    uint64_t m003SkipEventId = 0;
++    bool m003ReselectLogged = false;
++
++    // M004 target state.
++    uint64_t m004TargetSeq = 0;
++    uint64_t m004RouteEventId = 0;
++
++    // M002 pending events, keyed by EventID.
++    std::map<uint64_t, ISUPendingWakeEvent *> pendingWakes;
++
++    // Trace helpers.
++    std::string jsonEscape(const std::string &s) const;
++    std::string instCommonJson(const o3::DynInstPtr &inst) const;
++    std::string regJson(const o3::DynInstPtr &inst, bool src) const;
++    std::string valueJson(const o3::DynInstPtr &inst, bool src,
++                          int idx) const;
++    void emitRaw(const std::string &json);
++    void emitEvent(const char *type, const o3::DynInstPtr &inst,
++                   const std::string &extra);
++    void emitRunEvent(const char *type, const std::string &extra);
++    void emitM001Compare(const char *site);
++    uint64_t nextEventId();
++    Tick cpuPeriod() const;
++    std::string opClassName(OpClass oc) const;
++    bool isM001Mode() const { return fi_mode == Mode::M001ReadyEarlyExact; }
++    bool isM002Mode() const { return fi_mode == Mode::M002WakeDefer4; }
++    bool isM003Mode() const { return fi_mode == Mode::M003SelectSkipOne; }
++    bool isM004Mode() const { return fi_mode == Mode::M004FURoute; }
++    bool isISUFormalMode() const
++    { return isM001Mode() || isM002Mode() || isM003Mode() || isM004Mode(); }
++
+     bool inWindow();
+     // shared gates for the insert/wake/issue-site hooks: window +
+     // max_faults + probability + the events_to_skip discipline. Returns
+diff --git a/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.py b/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.py
+index 1fdfaca5..fcf49ec0 100644
+--- a/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.py
++++ b/CHAOS/gem5/src/cpu/o3/CHAOSIQ/CHAOSIQ.py
+@@ -22,7 +22,9 @@ class CHAOSIQ(SimObject):
+     mode = Param.String("wake_omit",
+         "wake_omit | src_ready_bitflip | wake_phase | ready_early | "
+         "ready_never | ready_never_event | tag_swap | tag_bitflip | "
+-        "tag_bitflip2 | tag_stuck | tag_stale_read | dispatch_misroute")
++        "tag_bitflip2 | tag_stuck | tag_stale_read | dispatch_misroute | "
++        "m001_ready_early_exact | m002_wake_defer_4 | "
++        "m003_select_skip_one | m004_fu_route")
+     phaseOffset = Param.Int(0, "F6 wake_phase: cycles to advance(-)/delay(+) — proxy")
+     probability = Param.Float(1.0, "per-event injection probability")
+     # W5.11 (D51-D53): directed bit control for the int-tag index field
+@@ -62,3 +64,28 @@ class CHAOSIQ(SimObject):
+         "v1.1 Phase 8.2 countOnlyMode: consume eligible events and print "
+         "CHAOS_ELIGIBLE_COUNT=<n> at teardown, never corrupt.")
+     writeLog = Param.Bool(True, "Write a fault_injections.log file")
++
++    # ---- ISU 5x3 formal experiment metadata / trace ----
++    sampleRunId = Param.String("UNSET", "SampleRunID for the evidence stream")
++    modelId = Param.String("UNSET", "ISU-M001..M004")
++    contextId = Param.String("UNSET", "C01..C05")
++    timingId = Param.String("UNSET", "T01/T02/T03 or N/A")
++    faultId = Param.String("UNSET", "FaultID")
++    faultEnabled = Param.Bool(False,
++        "True = this is a fault run; False = matched control/golden")
++    traceEnabled = Param.Bool(False,
++        "Emit the structured ISU propagation trace")
++    traceBranch = Param.Bool(False,
++        "Emit branch_resolve events at IEW mispredict/redirect")
++    traceLSU = Param.Bool(False,
++        "Emit LSU request/execute/response/writeback events")
++    traceFile = Param.String("isu_trace.jsonl",
++        "Trace filename relative to the gem5 --outdir")
++    m002DelayCycles = Param.Int(4,
++        "M002: CPU clock cycles to defer the target local wake release")
++    m004NormalFuIndex = Param.Int(0,
++        "M004: FUPool index of the ordinary IntALU unit")
++    m004SharedFuIndex = Param.Int(1,
++        "M004: FUPool index of the dual-capability SharedIntAluMult unit")
++    targetPc = Param.Addr(0,
++        "Directed target instruction PC; 0 = any eligible instruction")
+diff --git a/CHAOS/gem5/src/cpu/o3/commit.cc b/CHAOS/gem5/src/cpu/o3/commit.cc
+index 4b3a5b40..3a65fd5c 100644
+--- a/CHAOS/gem5/src/cpu/o3/commit.cc
++++ b/CHAOS/gem5/src/cpu/o3/commit.cc
+@@ -40,6 +40,7 @@
+  */
+ 
+ #include "cpu/o3/commit.hh"
++#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
+ 
+ #include <algorithm>
+ #include <set>
+@@ -1288,6 +1289,9 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
+                                  head_inst->renamedDestIdx(i));
+     }
+ 
++    if (cpu->chaosIQ)
++        cpu->chaosIQ->isuCommit(head_inst);
++
+     /* gem5-fi W2.1 */ if (chaosCommitTrace) {
+         // Read-only L2 commit trace, one line per committed instruction.
+         // Placed AFTER the setEntry loop and BEFORE rob->retireHead.
+diff --git a/CHAOS/gem5/src/cpu/o3/cpu.hh b/CHAOS/gem5/src/cpu/o3/cpu.hh
+index 6bcfc0ee..609dd7be 100644
+--- a/CHAOS/gem5/src/cpu/o3/cpu.hh
++++ b/CHAOS/gem5/src/cpu/o3/cpu.hh
+@@ -96,6 +96,7 @@ class CHAOSDecode;      // §2.14 decode-unit injector (forward decl)
+ // [LSU][OBS-L3] real L3 propagation tracer (observation-only, forward decl)
+ class CHAOSPropagation;
+ class CHAOSCommitTrace; // FIX-B v2 commit tracer (squash observation)
++class CHAOSIQ;         // ISU formal injector/tracer
+ 
+ namespace o3
+ {
+@@ -496,6 +497,12 @@ class CPU : public BaseCPU
+     /** §2.18 CHAOSRAS accessor (reaches Commit.chaosRAS). */
+     Commit &o3Commit() { return commit; }
+ 
++    // ISU 5x3 formal injector: set by CHAOSIQ::startup(). The IQ owns its
++    // own pointer; this CPU-level pointer lets DynInst::execute, IEW
++    // writeback and Commit reach the same injector for lifecycle evidence.
++    CHAOSIQ *chaosIQ = nullptr;
++    void setChaosIQ(CHAOSIQ *p) { chaosIQ = p; }
++
+     // §2.12 CHAOSExec: raw pointer to the integer-exec fault injector. Set
+     // by the injector's startup() (setChaosExec(this)). nullptr = no injection.
+     CHAOSExec *chaosExec = nullptr;
+diff --git a/CHAOS/gem5/src/cpu/o3/dyn_inst.cc b/CHAOS/gem5/src/cpu/o3/dyn_inst.cc
+index 523fa557..688c4f76 100644
+--- a/CHAOS/gem5/src/cpu/o3/dyn_inst.cc
++++ b/CHAOS/gem5/src/cpu/o3/dyn_inst.cc
+@@ -39,6 +39,7 @@
+  */
+ 
+ #include "cpu/o3/dyn_inst.hh"
++#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
+ 
+ #include <algorithm>
+ 
+@@ -356,7 +357,11 @@ DynInst::execute()
+     bool no_squash_from_TC = thread->noSquashFromTC;
+     thread->noSquashFromTC = true;
+ 
++    if (cpu && cpu->chaosIQ)
++        cpu->chaosIQ->isuBeforeExecute(this);
+     fault = staticInst->execute(this, traceData);
++    if (cpu && cpu->chaosIQ)
++        cpu->chaosIQ->isuAfterExecute(this);
+ 
+     // §2.12 CHAOSExec / §2.6 CHAOSFPU: post-execute result corruption.
+     // Each injector filters by opClass (IntAlu/IntMult/IntDiv vs Float*/Simd*);
+diff --git a/CHAOS/gem5/src/cpu/o3/fu_pool.cc b/CHAOS/gem5/src/cpu/o3/fu_pool.cc
+index e56c55d6..6a10df87 100644
+--- a/CHAOS/gem5/src/cpu/o3/fu_pool.cc
++++ b/CHAOS/gem5/src/cpu/o3/fu_pool.cc
+@@ -189,6 +189,40 @@ FUPool::getUnit(OpClass capability)
+     return fu_idx;
+ }
+ 
++bool
++FUPool::hasFreeUnit(OpClass capability)
++{
++    if (!capabilityList[capability])
++        return false;
++    for (int i = 0; i < numFU; ++i) {
++        if (!unitBusy[i] && funcUnits[i]->provides(capability))
++            return true;
++    }
++    return false;
++}
++
++int
++FUPool::peekUnit(OpClass capability)
++{
++    if (!capabilityList[capability])
++        return NoCapableFU;
++    const int n = fuPerCapList[capability].queueSize();
++    for (int off = 0; off < n; ++off) {
++        int fu_idx = fuPerCapList[capability].peekAt(off);
++        if (!unitBusy[fu_idx])
++            return fu_idx;
++    }
++    return NoFreeFU;
++}
++
++std::string
++FUPool::unitName(int fu_idx) const
++{
++    if (fu_idx < 0 || fu_idx >= numFU)
++        return "N/A";
++    return funcUnits[fu_idx]->name;
++}
++
+ void
+ FUPool::freeUnitNextCycle(int fu_idx)
+ {
+diff --git a/CHAOS/gem5/src/cpu/o3/fu_pool.hh b/CHAOS/gem5/src/cpu/o3/fu_pool.hh
+index 45aaf311..50955320 100644
+--- a/CHAOS/gem5/src/cpu/o3/fu_pool.hh
++++ b/CHAOS/gem5/src/cpu/o3/fu_pool.hh
+@@ -111,6 +111,15 @@ class FUPool : public SimObject
+          */
+         inline int getFU();
+ 
++        /** Non-mutating peek: the next FU index this queue would return. */
++        int peekFU() const { return funcUnitsIdx[idx]; }
++        int peekAt(int off) const {
++            int p = idx + off;
++            if (p >= size) p -= size;
++            return funcUnitsIdx[p];
++        }
++        int queueSize() const { return size; }
++
+       private:
+         /** Circular queue index. */
+         int idx;
+@@ -199,6 +208,13 @@ class FUPool : public SimObject
+         return pipelined[capability];
+     }
+ 
++    /** Non-mutating availability check used by the ISU experiment hooks. */
++    bool hasFreeUnit(OpClass capability);
++    /** Non-mutating look at the FU index getUnit() would return now. */
++    int peekUnit(OpClass capability);
++    /** Human-readable name of a concrete FU index (or "N/A"). */
++    std::string unitName(int fu_idx) const;
++
+     /** Have all the FUs drained? */
+     bool isDrained() const;
+ 
+diff --git a/CHAOS/gem5/src/cpu/o3/iew.cc b/CHAOS/gem5/src/cpu/o3/iew.cc
+index 6e0b8ebf..48465be1 100644
+--- a/CHAOS/gem5/src/cpu/o3/iew.cc
++++ b/CHAOS/gem5/src/cpu/o3/iew.cc
+@@ -44,6 +44,7 @@
+ // communication happens simultaneously.
+ 
+ #include "cpu/o3/iew.hh"
++#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
+ 
+ #include <queue>
+ 
+@@ -487,6 +488,12 @@ IEW::squashDueToBranch(const DynInstPtr& inst, ThreadID tid)
+         set(toCommit->pc[tid], inst->pcState());
+         inst->staticInst->advancePC(*toCommit->pc[tid]);
+ 
++        if (cpu->chaosIQ) {
++            cpu->chaosIQ->isuBranchResolve(
++                inst, true, inst->readPredTarg(), inst->pcState(),
++                *toCommit->pc[tid], inst->seqNum);
++        }
++
+         toCommit->mispredictInst[tid] = inst;
+         toCommit->includeSquashInst[tid] = false;
+ 
+@@ -1510,6 +1517,8 @@ IEW::writebackInsts()
+         // when it's ready to execute the strictly ordered load.
+         if (!inst->isSquashed() && inst->isExecuted() &&
+                 inst->getFault() == NoFault) {
++            if (cpu->chaosIQ)
++                cpu->chaosIQ->isuWriteback(inst);
+             int dependents = instQueue.wakeDependents(inst);
+ 
+             for (int i = 0; i < inst->numDestRegs(); i++) {
+diff --git a/CHAOS/gem5/src/cpu/o3/inst_queue.cc b/CHAOS/gem5/src/cpu/o3/inst_queue.cc
+index 04141048..71d8a847 100644
+--- a/CHAOS/gem5/src/cpu/o3/inst_queue.cc
++++ b/CHAOS/gem5/src/cpu/o3/inst_queue.cc
+@@ -45,6 +45,7 @@
+ #include <vector>
+ 
+ #include "base/logging.hh"
++#include "cpu/o3/cpu.hh"
+ #include "cpu/o3/dyn_inst.hh"
+ #include "cpu/o3/fu_pool.hh"
+ #include "cpu/o3/limits.hh"
+@@ -208,6 +209,12 @@ InstructionQueue::FUCompletion::process()
+     if (freeFU) {
+         iqPtr->processFUCompletion(inst, fuPool, fuIdx);
+     } else {
++        // Pipelined FUs are freed at issue time, but the instruction still
++        // completes after opLatency. This completion event is the only
++        // place the ISU evidence stream can observe that duration.
++        if (iqPtr->cpu && iqPtr->cpu->chaosIQ)
++            iqPtr->cpu->chaosIQ->isuNoteFUComplete(inst, fuIdx, fuPool,
++                                                   false);
+         iqPtr->processFUCompletion(inst, nullptr, -1);
+     }
+     inst = NULL;
+@@ -687,6 +694,12 @@ InstructionQueue::insert(const DynInstPtr &new_inst)
+     assert(iq);
+     iq->insert(new_inst);
+ 
++    // ISU 5x3: lifecycle trace + M001 local-ready-early eligibility. This
++    // runs BEFORE addToDependents so the mutation can prevent the source
++    // from being registered on the dependency chain.
++    if (chaosIQ)
++        chaosIQ->isuOnInsert(new_inst->threadNumber, new_inst);
++
+     // W5.11 CHAOSIQ D50-D54 (ooo 04-design-matrix R51-R55): the entry's
+     // int source-TAG write — the hook sits BEFORE addToDependents so the
+     // dependency graph, the scoreboard check and the issue-time operand
+@@ -851,7 +864,11 @@ InstructionQueue::processFUCompletion(const DynInstPtr &inst, FUPool *fu_pool,
+ 
+     if (fu_pool) {
+         assert(fu_idx > -1);
++        if (cpu && cpu->chaosIQ)
++            cpu->chaosIQ->isuNoteFUComplete(inst, fu_idx, fu_pool, false);
+         fu_pool->freeUnitNextCycle(fu_idx);
++        if (cpu && cpu->chaosIQ)
++            cpu->chaosIQ->isuNoteFUFree(inst, fu_idx, fu_pool);
+     }
+ 
+     // @todo: Ensure that these FU Completions happen at the beginning
+@@ -935,6 +952,23 @@ InstructionQueue::scheduleReadyInsts()
+         IQUnit *iq = issuing_inst->iq;
+         assert(iq);
+         auto fu_pool = iq->fuPool();
++
++        // ISU 5x3 M003: one eligible traversal may skip this ready load
++        // without popping/erasing/reordering the ready entry, changing the
++        // issue budget, or reserving a FU.
++        if (chaosIQ && chaosIQ->isuMaybeSkipLoad(issuing_inst,
++                                                 total_issued, totalWidth,
++                                                 fu_pool)) {
++            unsigned rq_size = readyInsts[op_class].size();
++            uint64_t rq_top = readyInsts[op_class].empty()
++                            ? 0 : readyInsts[op_class].top()->seqNum;
++            chaosIQ->isuNoteSkipAfter(issuing_inst, rq_size, rq_top);
++            ++order_it;
++            continue;
++        }
++        if (chaosIQ)
++            chaosIQ->isuNoteReselectIssue(issuing_inst);
++
+         // W5.12 CHAOSIQ D55 (ooo 04-design-matrix R56, 分发端口选择逻辑·
+         // 状态翻转): the FU-SELECTION class for this µop — the injector
+         // may swap it (IntAlu <-> IntMult, the design's binary
+@@ -943,8 +977,11 @@ InstructionQueue::scheduleReadyInsts()
+         // still comes from inst->execute() (spike C). The queue and
+         // stats keep the TRUE op_class. No injector = fu_class == op_class.
+         OpClass fu_class = op_class;
+-        if (chaosIQ && op_class != No_OpClass)
++        if (chaosIQ && op_class != No_OpClass) {
+             chaosIQ->maybeMisrouteFU(issuing_inst, fu_class);
++            chaosIQ->isuMaybeRouteFU(issuing_inst, fu_class, fu_pool,
++                                     total_issued, totalWidth);
++        }
+         if (op_class != No_OpClass) {
+             idx = fu_pool->getUnit(fu_class);
+             if (issuing_inst->isFloating()) {
+@@ -958,6 +995,11 @@ InstructionQueue::scheduleReadyInsts()
+                 op_latency = fu_pool->getOpLatency(fu_class);
+             }
+         }
++        bool fu_pipelined = (idx > FUPool::NoFreeFU)
++            ? fu_pool->isPipelined(fu_class) : false;
++        if (chaosIQ)
++            chaosIQ->isuNoteFUGrant(issuing_inst, op_class, fu_class, idx,
++                                    op_latency, fu_pipelined, fu_pool);
+ 
+         // If we have an instruction that doesn't require a FU, or a
+         // valid FU, then schedule for execution.
+@@ -969,8 +1011,11 @@ InstructionQueue::scheduleReadyInsts()
+ 
+                 // Add the FU onto the list of FU's to be freed next
+                 // cycle if we used one.
+-                if (idx >= 0)
++                if (idx >= 0) {
+                     fu_pool->freeUnitNextCycle(idx);
++                    if (chaosIQ)
++                        chaosIQ->isuNoteFUFree(issuing_inst, idx, fu_pool);
++                }
+ 
+                 // CPU has no capable FU for the instruction
+                 // but this may be OK if the instruction gets
+@@ -982,7 +1027,7 @@ InstructionQueue::scheduleReadyInsts()
+                   issuing_inst->setNoCapableFU();
+             } else {
+                 assert(idx != FUPool::NoCapableFU);
+-                bool pipelined = fu_pool->isPipelined(fu_class);
++                bool pipelined = fu_pipelined;
+                 // Generate completion event for the FU
+                 ++wbOutstanding;
+                 auto execution =
+@@ -998,6 +1043,8 @@ InstructionQueue::scheduleReadyInsts()
+                 } else {
+                     // Add the FU onto the list of FU's to be freed next cycle.
+                     fu_pool->freeUnitNextCycle(idx);
++                    if (chaosIQ)
++                        chaosIQ->isuNoteFUFree(issuing_inst, idx, fu_pool);
+                 }
+             }
+ 
+@@ -1062,6 +1109,44 @@ InstructionQueue::scheduleReadyInsts()
+     }
+ }
+ 
++bool
++InstructionQueue::scoreboardReady(RegIndex flat) const
++{
++    return flat < regScoreboard.size() && regScoreboard[flat];
++}
++
++unsigned
++InstructionQueue::readyQueueSize(OpClass oc) const
++{
++    return (oc >= 0 && oc < Num_OpClasses) ? readyInsts[oc].size() : 0;
++}
++
++uint64_t
++InstructionQueue::readyTopSeq(OpClass oc) const
++{
++    if (oc < 0 || oc >= Num_OpClasses || readyInsts[oc].empty())
++        return 0;
++    return readyInsts[oc].top()->seqNum;
++}
++
++int
++InstructionQueue::memDepsFor(const DynInstPtr &inst) const
++{
++    return memDepUnit[inst->threadNumber].memDepsFor(inst);
++}
++
++void
++InstructionQueue::wakePendingSrc(const DynInstPtr &inst, int srcIdx)
++{
++    if (!inst || inst->isSquashed() || inst->isIssued())
++        return;
++    if (srcIdx < 0 || srcIdx >= (int)inst->numSrcRegs())
++        return;
++    if (!inst->readySrcIdx(srcIdx))
++        inst->markSrcRegReady(srcIdx);
++    addIfReady(inst);
++}
++
+ void
+ InstructionQueue::scheduleNonSpec(const InstSeqNum &inst)
+ {
+@@ -1232,21 +1317,25 @@ InstructionQueue::wakeDependents(const DynInstPtr &completed_inst)
+             // consumed the only wake: the entry is permanently
+             // never-ready).
+             bool chaos_suppress_mark = false;
++            bool isu_defer_release = false;
+             if (chaosIQ) {
+                 chaosIQ->noteTagWake(dep_inst, dest_reg->flatIndex());
+                 chaos_suppress_mark = chaosIQ->shouldSuppressReadyMark(
+                     dep_inst, dest_reg->flatIndex(),
+                     chaos_iq_used, chaos_iq_cap);
++                isu_defer_release = chaosIQ->isuMaybeDeferWake(
++                    dep_inst->threadNumber, dep_inst,
++                    dest_reg->flatIndex());
+             }
+ 
+             // Might want to give more information to the instruction
+             // so that it knows which of its source registers is
+             // ready.  However that would mean that the dependency
+             // graph entries would need to hold the src_reg_idx.
+-            if (!chaos_suppress_mark)
++            if (!chaos_suppress_mark && !isu_defer_release)
+                 dep_inst->markSrcRegReady();
+ 
+-            if (!chaos_suppress_mark)
++            if (!chaos_suppress_mark && !isu_defer_release)
+                 addIfReady(dep_inst);
+ 
+             // §2.5 F5 src_ready_bitflip (Phase 4.3): once this event (ONE
+@@ -1425,6 +1514,9 @@ InstructionQueue::squash(ThreadID tid)
+     // time buffer.
+     squashedSeqNum[tid] = fromCommit->commitInfo[tid].doneSeqNum;
+ 
++    if (chaosIQ)
++        chaosIQ->isuSquash(tid, squashedSeqNum[tid]);
++
+     doSquash(tid);
+ 
+     // Also tell the memory dependence unit to squash.
+@@ -1588,6 +1680,11 @@ InstructionQueue::addToDependents(const DynInstPtr &new_inst)
+          src_reg_idx++)
+     {
+         // Only add it to the dependency graph if it's not ready.
++        if (chaosIQ && new_inst->readySrcIdx(src_reg_idx)) {
++            PhysRegIdPtr s = new_inst->renamedSrcIdx(src_reg_idx);
++            chaosIQ->isuNoteDependency(new_inst, src_reg_idx, true,
++                s && regScoreboard[s->flatIndex()]);
++        }
+         if (!new_inst->readySrcIdx(src_reg_idx)) {
+             PhysRegIdPtr src_reg = new_inst->renamedSrcIdx(src_reg_idx);
+ 
+@@ -1598,6 +1695,9 @@ InstructionQueue::addToDependents(const DynInstPtr &new_inst)
+             if (src_reg->isAlwaysReady()) {
+                 continue;
+             } else if (!regScoreboard[src_reg->flatIndex()]) {
++                if (chaosIQ)
++                    chaosIQ->isuNoteDependency(new_inst, src_reg_idx,
++                                               false, false);
+                 DPRINTF(IQ, "Instruction PC %s has src reg %i (%s) that "
+                         "is being added to the dependency chain.\n",
+                         new_inst->pcState(), src_reg->index(),
+@@ -1613,6 +1713,9 @@ InstructionQueue::addToDependents(const DynInstPtr &new_inst)
+                         "became ready before it reached the IQ.\n",
+                         new_inst->pcState(), src_reg->index(),
+                         src_reg->className());
++                if (chaosIQ)
++                    chaosIQ->isuNoteDependency(new_inst, src_reg_idx,
++                                               true, true);
+                 // Mark a register ready within the instruction.
+                 new_inst->markSrcRegReady(src_reg_idx);
+             }
+diff --git a/CHAOS/gem5/src/cpu/o3/inst_queue.hh b/CHAOS/gem5/src/cpu/o3/inst_queue.hh
+index 49c3f669..397066f2 100644
+--- a/CHAOS/gem5/src/cpu/o3/inst_queue.hh
++++ b/CHAOS/gem5/src/cpu/o3/inst_queue.hh
+@@ -351,6 +351,14 @@ class InstructionQueue
+     /** Wakes all dependents of a completed instruction. */
+     int wakeDependents(const DynInstPtr &completed_inst);
+ 
++    // ---- ISU 5x3 formal experiment accessors (read/observe only, except
++    // wakePendingSrc which is the M002 delayed release delivery point). ----
++    bool scoreboardReady(RegIndex flat) const;
++    unsigned readyQueueSize(OpClass oc) const;
++    uint64_t readyTopSeq(OpClass oc) const;
++    int memDepsFor(const DynInstPtr &inst) const;
++    void wakePendingSrc(const DynInstPtr &inst, int srcIdx);
++
+     /** Adds a ready memory instruction to the ready list. */
+     void addReadyMemInst(const DynInstPtr &ready_inst);
+ 
+diff --git a/CHAOS/gem5/src/cpu/o3/lsq.cc b/CHAOS/gem5/src/cpu/o3/lsq.cc
+index ae0d7d5a..4bea8d1b 100644
+--- a/CHAOS/gem5/src/cpu/o3/lsq.cc
++++ b/CHAOS/gem5/src/cpu/o3/lsq.cc
+@@ -40,6 +40,7 @@
+  */
+ 
+ #include "cpu/o3/lsq.hh"
++#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
+ #include "cpu/o3/CHAOSAddrPath/CHAOSAddrPath.hh"  // §2.4 full def for maybeCorrupt
+ #include "cpu/o3/CHAOSPropagation/CHAOSPropagation.hh"  // [LSU][OBS-L3] L3 hooks
+ 
+@@ -825,6 +826,10 @@ LSQ::pushRequest(const DynInstPtr& inst, bool isLoad, uint8_t *data,
+             inst->chaosA06BufBytes = pre_old_size;
+     }
+ 
++    if (cpu->chaosIQ)
++        cpu->chaosIQ->isuLSURequest(inst, isLoad, addr, size,
++                                    static_cast<unsigned>(flags));
++
+     // [MDSPEC][H1] unified lsq_push event (spec sheet 9, 39-RunID family:
+     // L1 = EA/size/flags enter the LSQRequest; correlation keys
+     // lq_idx/sq_idx/PC/opcode). Emitted ONLY for fault-correlated requests
+diff --git a/CHAOS/gem5/src/cpu/o3/lsq_unit.cc b/CHAOS/gem5/src/cpu/o3/lsq_unit.cc
+index 91b66552..d5ed00ee 100644
+--- a/CHAOS/gem5/src/cpu/o3/lsq_unit.cc
++++ b/CHAOS/gem5/src/cpu/o3/lsq_unit.cc
+@@ -40,6 +40,7 @@
+  */
+ 
+ #include "cpu/o3/lsq_unit.hh"
++#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
+ 
+ #include "arch/generic/debugfaults.hh"
+ #include "base/str.hh"
+@@ -268,7 +269,27 @@ LSQUnit::completeDataAccess(PacketPtr pkt)
+                 cpu->chaosL1DFwd->maybeCorrupt(request->mainPacket());
+             }
+ 
++            if (cpu->chaosIQ) {
++                PacketPtr wpkt = request->mainPacket();
++                const uint8_t *wdata =
++                    (wpkt && wpkt->hasData()) ? wpkt->getPtr<uint8_t>()
++                                              : nullptr;
++                cpu->chaosIQ->isuLSUResponse(
++                    target, wpkt ? wpkt->getAddr() : 0,
++                    wpkt ? wpkt->getSize() : 0,
++                    wpkt ? wpkt->isRead() : false,
++                    request->needWBToRegister(), wdata);
++            }
+             writeback(target, request->mainPacket());
++            if (cpu->chaosIQ) {
++                PacketPtr wpkt = request->mainPacket();
++                const uint8_t *wdata =
++                    (wpkt && wpkt->hasData()) ? wpkt->getPtr<uint8_t>()
++                                              : nullptr;
++                cpu->chaosIQ->isuLSUWriteback(
++                    target, wpkt ? wpkt->getAddr() : 0,
++                    wpkt ? wpkt->getSize() : 0, wdata);
++            }
+             if (target->isStore() || target->isAtomic()) {
+                 request->writebackDone();
+                 completeStore(request->instruction()->sqIt);
+@@ -723,6 +744,9 @@ LSQUnit::executeLoad(const DynInstPtr &inst)
+     }
+ 
+     load_fault = inst->initiateAcc();
++    if (cpu->chaosIQ)
++        cpu->chaosIQ->isuLSUExecute(inst, inst->effAddr, inst->physEffAddr,
++                                    inst->effSize);
+ 
+     if (load_fault == NoFault && !inst->readMemAccPredicate()) {
+         assert(inst->readPredicate());
+diff --git a/CHAOS/gem5/src/cpu/o3/mem_dep_unit.cc b/CHAOS/gem5/src/cpu/o3/mem_dep_unit.cc
+index de8a0f1f..bdc38032 100644
+--- a/CHAOS/gem5/src/cpu/o3/mem_dep_unit.cc
++++ b/CHAOS/gem5/src/cpu/o3/mem_dep_unit.cc
+@@ -624,6 +624,15 @@ MemDepUnit::violation(const DynInstPtr &store_inst,
+             violating_load->pcState().instAddr());
+ }
+ 
++int
++MemDepUnit::memDepsFor(const DynInstPtr &inst) const
++{
++    auto it = memDepHash.find(inst->seqNum);
++    if (it == memDepHash.end())
++        return -1;
++    return it->second->memDeps;
++}
++
+ void
+ MemDepUnit::issue(const DynInstPtr &inst)
+ {
+diff --git a/CHAOS/gem5/src/cpu/o3/mem_dep_unit.hh b/CHAOS/gem5/src/cpu/o3/mem_dep_unit.hh
+index 57df492c..6089f123 100644
+--- a/CHAOS/gem5/src/cpu/o3/mem_dep_unit.hh
++++ b/CHAOS/gem5/src/cpu/o3/mem_dep_unit.hh
+@@ -158,6 +158,9 @@ class MemDepUnit
+     /** Issues the given instruction */
+     void issue(const DynInstPtr &inst);
+ 
++    /** Read-only memory-dependence count for the ISU M003 eligibility gate. */
++    int memDepsFor(const DynInstPtr &inst) const;
++
+     /** Debugging function to dump the lists of instructions. */
+     void dumpLists();
+ 
