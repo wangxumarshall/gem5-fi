@@ -1,5 +1,0 @@
-Import('*')
-
-SimObject('CHAOSGateFU.py', sim_objects=['CHAOSGateFU'])
-Source('CHAOSGateFU.cc')
-DebugFlag('CHAOSGateFU')

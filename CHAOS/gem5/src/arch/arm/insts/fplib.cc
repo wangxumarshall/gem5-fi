@@ -41,6 +41,7 @@
 #include <cassert>
 #include <cmath>
 
+#include "arch/arm/fpu_fi.hh"
 #include "base/logging.hh"
 #include "fplib.hh"
 
@@ -2060,6 +2061,12 @@ fp32_mul(uint32_t a, uint32_t b, int mode, int *flags, bool rm_odd=false)
 
     // Multiply and normalise:
     x_sgn = a_sgn ^ b_sgn;
+    if (fpu_fi::active(2) && a_sgn != b_sgn) {
+        const int old_sgn = x_sgn;
+        x_sgn = 0;
+        fpu_fi::note_injection("fplib.cc.fp32_mul.x_sgn", old_sgn, x_sgn, -1,
+                               (uint64_t)a | ((uint64_t)b << 32));
+    }
     x_exp = a_exp + b_exp - FP32_EXP_BIAS + 2 * FP32_EXP_BITS + 1;
     x_mnt = (uint64_t)a_mnt * b_mnt;
     x_mnt = fp64_normalise(x_mnt, &x_exp);
@@ -2737,6 +2744,13 @@ fp32_div(uint32_t a, uint32_t b, int mode, int *flags)
     x_mnt = fp64_normalise(x_mnt, &x_exp);
     x_mnt = x_mnt >> (FP32_BITS - 1) | !!(uint32_t)(x_mnt << 1);
 
+    if (fpu_fi::active(4)) {
+        const int old_exp = x_exp;
+        --x_exp;
+        fpu_fi::note_injection("fplib.cc.fp32_div.x_exp", old_exp, x_exp, -1,
+                               (uint64_t)a | ((uint64_t)b << 32));
+    }
+
     return fp32_round(x_sgn, x_exp, x_mnt, mode, flags);
 }
 
@@ -3015,8 +3029,14 @@ fp32_sqrt(uint32_t a, int mode, int *flags)
     if (a_exp == FP32_EXP_INF && !a_sgn)
         return fp32_infinity(a_sgn);
     if (a_sgn) {
-        *flags |= FPLIB_IOC;
-        return fp32_defaultNaN(mode);
+        if (a_exp != FP32_EXP_INF && a_mnt != 0 && fpu_fi::active(5)) {
+            fpu_fi::note_injection("fplib.cc.fp32_sqrt.negative_domain",
+                                   a, a & 0x7fffffffU, -1, a);
+            a_sgn = 0;
+        } else {
+            *flags |= FPLIB_IOC;
+            return fp32_defaultNaN(mode);
+        }
     }
 
     // FPProcessDenorms
@@ -3356,7 +3376,14 @@ uint32_t
 fplibAdd(uint32_t op1, uint32_t op2, FPSCR &fpscr, FPCR fpcr)
 {
     int flags = 0;
-    uint32_t result = fp32_add(op1, op2, 0, modeConv(fpscr, fpcr), &flags);
+    int mode = modeConv(fpscr, fpcr);
+    if (fpu_fi::active(1)) {
+        const int old_mode = mode;
+        mode = (mode & ~(int)FPLIB_RZ) | FPLIB_RZ;
+        fpu_fi::note_injection("fp64.fp32_add.rMode", old_mode, mode, -1,
+                               op1 | ((uint64_t)op2 << 32));
+    }
+    uint32_t result = fp32_add(op1, op2, 0, mode, &flags);
     set_fpscr0(fpscr, flags);
     return result;
 }
@@ -3413,6 +3440,14 @@ fplibCompare(uint32_t op1, uint32_t op2, bool signal_nans, FPSCR &fpscr,
 {
     int mode = modeConv(fpscr, fpcr);
     int flags = 0;
+    if (fpu_fi::active(7)) {
+        const uint32_t old1 = op1;
+        const uint32_t old2 = op2;
+        op1 = old2;
+        op2 = old1;
+        fpu_fi::note_injection("fp64.FcmpRegS.cOp_order", old1, op1, -1,
+                               ((uint64_t)old2 << 32) | old1);
+    }
     int sgn1, exp1, sgn2, exp2, result;
     uint32_t mnt1, mnt2;
 
@@ -3889,6 +3924,12 @@ fplibMulAdd(uint32_t addend, uint32_t op1, uint32_t op2, FPSCR &fpscr,
             FPCR fpcr)
 {
     int flags = 0;
+    if (fpu_fi::active(3)) {
+        const uint32_t old_addend = addend;
+        addend = 0;
+        fpu_fi::note_injection("fp64.fplibMulAdd.cOp3", old_addend, addend, -1,
+                               (uint64_t)op1 | ((uint64_t)op2 << 32));
+    }
     uint32_t result = fp32_muladd(addend, op1, op2, 0, modeConv(fpscr, fpcr),
                                   &flags);
     set_fpscr0(fpscr, flags);
@@ -6653,6 +6694,11 @@ fplibFPToFixed(uint32_t op, int fbits, bool u, FPRounding rounding,
     int sgn, exp;
     uint32_t mnt;
     uint64_t result;
+
+    if (fpu_fi::active(6) && fbits == 0) {
+        fpu_fi::note_injection("fp64.FcvtFpSIntXZS.fbits", fbits, 1, -1, op);
+        fbits = 1;
+    }
 
     // Unpack using FPCR to determine if subnormals are flushed-to-zero:
     int mode = modeConv(fpscr, fpcr);

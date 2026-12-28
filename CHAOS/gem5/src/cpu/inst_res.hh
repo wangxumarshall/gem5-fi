@@ -107,15 +107,6 @@ class InstResult
         set(val);
     }
 
-    /** CHAOSExec/CHAOSFPU (S8): XOR a mask into the RegVal (writeback
-     *  data-path corruption). Returns true if this is a RegVal (not a blob)
-     *  and the flip was applied. */
-    bool corruptRegVal(RegVal mask) {
-        if (blob()) return false;
-        set(getRegVal() ^ mask);
-        return true;
-    }
-
     InstResult &
     operator=(const InstResult &that)
     {
@@ -123,6 +114,38 @@ class InstResult
         set(that);
 
         return *this;
+    }
+
+    /** §2.12 CHAOSExec: XOR the scalar RegVal value by mask. Returns true if
+     *  the result is a scalar (non-blob) integer value and was corrupted;
+     *  false for blob/FP/vector (no-op — those are §2.6 FSU's scope) or
+     *  invalid results. */
+    bool
+    corrupt(RegVal xor_mask)
+    {
+        if (!valid() || blob()) return false;
+        set(getRegVal() ^ xor_mask);
+        return true;
+    }
+
+    /** §2.6 CHAOSFPU: XOR the blob (FP/vector) result bytes by mask (the
+     *  low 64 bits of mask are applied to the first 8 bytes; longer blobs
+     *  get the first 8 bytes flipped). Returns true if a blob result was
+     *  corrupted; false for scalar/invalid. */
+    bool
+    corruptBlob(uint64_t xor_mask)
+    {
+        if (!valid() || !blob()) return false;
+        size_t sz = _regClass->regBytes();
+        if (sz == 0) return false;
+        // mutate the blob in place: copy out, XOR first 8 bytes, set back.
+        std::unique_ptr<uint8_t[]> buf(new uint8_t[sz]);
+        std::memcpy(buf.get(), getBlob(), sz);
+        uint64_t *p = reinterpret_cast<uint64_t*>(buf.get());
+        size_t n = sz / 8; if (n == 0) n = 1;
+        for (size_t i = 0; i < n; i++) p[i] ^= xor_mask;
+        set(static_cast<const void*>(buf.get()));
+        return true;
     }
 
     /**

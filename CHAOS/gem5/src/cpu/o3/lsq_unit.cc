@@ -39,13 +39,25 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include "cpu/o3/MMUPropagation/MMUPropagation.hh"
+#include <vector>
+
 #include "cpu/o3/lsq_unit.hh"
+#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
 
 #include "arch/generic/debugfaults.hh"
 #include "base/str.hh"
 #include "cpu/checker/cpu.hh"
 #include "cpu/o3/CHAOSLSQFwd/CHAOSLSQFwd.hh"
+#include "cpu/o3/chaos_lsu_trigger.hh"  // LSU W2 F6 event source (SqForward)
+#include "cpu/o3/CHAOSL1DForward/CHAOSL1DForward.hh"  // §2.7 post-check escape
+#include "cpu/o3/CHAOSMD04/CHAOSMD04.hh"  // MD04 dependency-violation miss
+#include "cpu/o3/CHAOSLQ04/CHAOSLQ04.hh"  // LQ04 lifetime fault injector (v3.2.10)
+#include "cpu/o3/CHAOSLQ04/lq04_rules.hh"  // LQ04 pure eligibility/ordinal rules
+#include "cpu/o3/CHAOSPropagation/CHAOSPropagation.hh"  // [LSU][OBS-L3] L3 hooks
+#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-3 M005 LSQ victim obs
 #include "cpu/o3/dyn_inst.hh"
+#include "mem/cache/cache_fi.hh"
 #include "cpu/o3/limits.hh"
 #include "cpu/o3/lsq.hh"
 #include "debug/Activity.hh"
@@ -57,18 +69,6 @@
 
 namespace gem5
 {
-
-// Harpocrates SQ-data ACE hooks (harp plan Task 3.2; SDC-ED Task 3.1 adds
-// the slot index for the per-slot ledger — legacy aggregate behavior of
-// the first three hooks is unchanged).
-void harp_cov_on_sq_write(unsigned slot_idx);
-void harp_cov_on_sq_consume(unsigned slot_idx);
-void harp_cov_on_sq_free(unsigned slot_idx);
-// SDC-ED Task 3.1: per-slot forward hook + load writeback hook (load-use
-// distance birth). Both guarded by harp_enabled at the call sites.
-void harp_cov_on_sq_forward(unsigned slot_idx);
-void harp_cov_on_load_wb(int class_type, int idx);
-extern bool harp_enabled;
 
 namespace o3
 {
@@ -118,6 +118,27 @@ LSQUnit::completeDataAccess(PacketPtr pkt)
 {
     LSQRequest *request = dynamic_cast<LSQRequest *>(pkt->senderState);
     DynInstPtr inst = request->instruction();
+
+    // LQ04 (LSU v3.2.10): response-side probe for the injected target. The
+    // response is bound by pkt->senderState and never reads the LQ entry;
+    // this records what the entry ACTUALLY holds when the response arrives
+    // (expected inside the corrupt window: valid=0, request=nullptr). A
+    // squashed request is released before reaching this function; the guard
+    // keeps the probe off a potentially reused lqIdx.
+    if (!inst->isSquashed() && cpu->chaosLQ04 && inst->isLoad() &&
+        cpu->chaosLQ04->isTarget(inst->seqNum, inst->lqIdx,
+                                 inst->lqEntryGeneration)) {
+        LQEntry &e = loadQueue[inst->lqIdx];
+        if (cpu->chaosPropagation) {
+            const std::string lq04_probe =
+                std::string("valid_at_response=") + (e.valid() ? "1" : "0")
+                + ";request_present_at_response="
+                + (e.hasRequest() ? "1" : "0");
+            cpu->chaosPropagation->noteLQLifecycle(
+                inst->seqNum, inst->lqIdx, inst->lqEntryGeneration,
+                "response_probe", lq04_probe.c_str());
+        }
+    }
 
     // hardware transactional memory
     // sanity check
@@ -188,7 +209,62 @@ LSQUnit::completeDataAccess(PacketPtr pkt)
                     pkt->getHtmTransactionFailedInCacheRC() );
             }
 
+            // §2.7 CHAOSL1DForward: post-check escape — corrupt the load
+            // response data AFTER L1D read (model: ECC checked & passed)
+            // and BEFORE writeback to the register. nullptr = no injection.
+            std::vector<uint8_t> lp01_before;
+            uint64_t lp01_mask = 0;
+            bool lp01_injected = false;
+            if (cpu->chaosL1DFwd) {
+                lp01_injected = cpu->chaosL1DFwd->maybeCorrupt(
+                    inst.get(), request->mainPacket(), inst->isLoad(),
+                    cpu->chaosPropagation ? &lp01_before : nullptr,
+                    cpu->chaosPropagation ? &lp01_mask : nullptr);
+            }
+            if (lp01_injected && cpu->chaosPropagation) {
+                cpu->chaosPropagation->noteL1DForwardInjection(
+                    inst.get(), request->mainPacket(),
+                    request->needWBToRegister(), lp01_before.data(),
+                    (unsigned)lp01_before.size(), lp01_mask,
+                    cpu->chaosL1DFwd->lastEligibleOrdinal());
+            }
+
+            // [LSU][OBS-L3] response node: AFTER the post-check injector, so
+            // resp/taint data is what writeback actually delivers. nullptr =
+            // no tracer.
+            if (cpu->chaosPropagation)
+                cpu->chaosPropagation->noteMemResponse(
+                    inst.get(), pkt, request->needWBToRegister());
+
+            if (auto *mp = MMUPropagation::instance())
+                mp->mmuNoteMemResponse(inst.get(), pkt);
+            if (cpu->chaosIQ) {
+                PacketPtr wpkt = request->mainPacket();
+                const uint8_t *wdata =
+                    (wpkt && wpkt->hasData()) ? wpkt->getPtr<uint8_t>()
+                                              : nullptr;
+                cpu->chaosIQ->isuLSUResponse(
+                    inst, wpkt ? wpkt->getAddr() : 0,
+                    wpkt ? wpkt->getSize() : 0,
+                    wpkt ? wpkt->isRead() : false,
+                    request->needWBToRegister(), wdata);
+            }
             writeback(inst, request->mainPacket());
+            if (cpu->chaosIQ) {
+                PacketPtr wpkt = request->mainPacket();
+                const uint8_t *wdata =
+                    (wpkt && wpkt->hasData()) ? wpkt->getPtr<uint8_t>()
+                                              : nullptr;
+                cpu->chaosIQ->isuLSUWriteback(
+                    inst, wpkt ? wpkt->getAddr() : 0,
+                    wpkt ? wpkt->getSize() : 0, wdata);
+            }
+            if (cpu->chaosPropagation) {
+                if (lp01_injected)
+                    cpu->chaosPropagation->noteL1DForwardWriteback(inst.get());
+                else
+                    cpu->chaosPropagation->noteChainWriteback(inst.get());
+            }
             if (inst->isStore() || inst->isAtomic()) {
                 request->writebackDone();
                 completeStore(request->instruction()->sqIt);
@@ -196,6 +272,9 @@ LSQUnit::completeDataAccess(PacketPtr pkt)
         } else if (inst->isStore()) {
             // This is a regular store (i.e., not store conditionals and
             // atomics), so it can complete without writing back
+            if (cpu->chaosPropagation)
+                cpu->chaosPropagation->noteMemResponse(
+                    inst.get(), pkt, request->needWBToRegister());
             completeStore(request->instruction()->sqIt);
         }
     }
@@ -310,7 +389,7 @@ void
 LSQUnit::drainSanityCheck() const
 {
     for (int i = 0; i < loadQueue.capacity(); ++i)
-        assert(!loadQueue[i].valid());
+        assert(!loadQueue[i].valid() || loadQueue[i].lq04Corrupt());
 
     assert(storesToWB == 0);
     assert(!retryPkt);
@@ -355,7 +434,15 @@ LSQUnit::insertLoad(const DynInstPtr &load_inst)
 
     assert(!loadQueue.back().valid());
     loadQueue.back().set(load_inst);
+    load_inst->lqEntryGeneration = ++lqEntryGeneration;
     load_inst->lqIdx = loadQueue.tail();
+    if (cpu->chaosPropagation) {
+        const bool reused = lq_last_alloc.count((uint32_t)load_inst->lqIdx) != 0;
+        cpu->chaosPropagation->noteLQLifecycle(
+            load_inst->seqNum, load_inst->lqIdx, load_inst->lqEntryGeneration,
+            reused ? "reuse" : "alloc", "insert");
+        lq_last_alloc[(uint32_t)load_inst->lqIdx] = load_inst->seqNum;
+    }
     assert(load_inst->lqIdx > 0);
     load_inst->lqIt = loadQueue.getIterator(load_inst->lqIdx);
 
@@ -421,6 +508,14 @@ LSQUnit::insertStore(const DynInstPtr& store_inst)
     store_inst->lqIt = loadQueue.end();
 
     storeQueue.back().set(store_inst);
+    store_inst->sqEntryGeneration = ++sqEntryGeneration;
+    if (cpu->chaosPropagation) {
+        const bool reused = sq_last_alloc.count((uint32_t)store_inst->sqIdx) != 0;
+        cpu->chaosPropagation->noteSQLifecycle(
+            store_inst->seqNum, store_inst->sqIdx, store_inst->sqEntryGeneration,
+            reused ? "reuse" : "alloc", "insert");
+        sq_last_alloc[(uint32_t)store_inst->sqIdx] = store_inst->seqNum;
+    }
 
     stats.sqAvgOccupancy = queueOccupancy(storeQueue);
 }
@@ -558,6 +653,17 @@ LSQUnit::checkViolations(typename LoadQueue::iterator& loadIt,
         Addr ld_eff_addr2 =
             (ld_inst->effAddr + ld_inst->effSize - 1) >> depCheckShift;
 
+        // LSU W5 L03: violation-detection metadata corruption — flip a bit
+        // in the comparison address, creating a false violation (extra
+        // squash/replay) or suppressing a real one (missed ordering
+        // violation). The ACTUAL load/store addresses are untouched; only
+        // the violation-check view is corrupted.
+        if (cpu->lsqFwd && cpu->lsqFwd->violationCorrupt(ld_eff_addr1)) {
+            DPRINTF(LSQUnit, "CHAOSLSQFwd L03: violation addr corrupted to "
+                    "%#x (orig view of [sn:%lli])\n",
+                    ld_eff_addr1, ld_inst->seqNum);
+        }
+
         if (inst_eff_addr2 >= ld_eff_addr1 && inst_eff_addr1 <= ld_eff_addr2) {
             if (inst->isLoad()) {
                 // If this load is to the same block as an external snoop
@@ -587,6 +693,27 @@ LSQUnit::checkViolations(typename LoadQueue::iterator& loadIt,
                         " between instructions [sn:%lli] and [sn:%lli]\n",
                         inst_eff_addr1, inst->seqNum, ld_inst->seqNum);
             } else {
+                // MD04: suppress ONE real 8-byte store->younger-load
+                // violation (MD04-ELIG-v1: real byte overlap AND the same
+                // shifted-range predicate used by this function). The
+                // younger load keeps its stale data and may commit it. Only
+                // the report is skipped; no address/size changes.
+                // `load_complete` records whether the response was already
+                // consumed (trace late-binding boundary).
+                if (cpu->chaosMD04) {
+                    const bool load_complete =
+                        loadIt->request() && loadIt->request()->isComplete();
+                    if (cpu->chaosMD04->maybeSkipViolation(
+                            ld_inst.get(), inst.get(), load_complete,
+                            depCheckShift,
+                            loadIt->request() ? loadIt->request()->mainReq()
+                                              : RequestPtr())) {
+                        DPRINTF(LSQUnit, "CHAOSMD04: suppressed violation "
+                                "load [sn:%lli] store [sn:%lli] addr %#x\n",
+                                ld_inst->seqNum, inst->seqNum, ld_eff_addr1);
+                        break;
+                    }
+                }
                 // A load/store incorrectly passed this store.
                 // Check if we already have a violator, or if it's newer
                 // squash and refetch.
@@ -619,6 +746,7 @@ Fault
 LSQUnit::executeLoad(const DynInstPtr &inst)
 {
     // Execute a specific load.
+    ++inst->executionAttemptId;
     Fault load_fault = NoFault;
 
     DPRINTF(LSQUnit, "Executing load PC %s, [sn:%lli]\n",
@@ -632,6 +760,9 @@ LSQUnit::executeLoad(const DynInstPtr &inst)
     }
 
     load_fault = inst->initiateAcc();
+    if (cpu->chaosIQ)
+        cpu->chaosIQ->isuLSUExecute(inst, inst->effAddr, inst->physEffAddr,
+                                    inst->effSize);
 
     if (load_fault == NoFault && !inst->readMemAccPredicate()) {
         assert(inst->readPredicate());
@@ -679,8 +810,49 @@ LSQUnit::executeLoad(const DynInstPtr &inst)
             auto it = inst->lqIt;
             ++it;
 
-            if (checkLoads)
-                return checkViolations(it, inst);
+            // LQ04 (LSU v3.2.10): a violation fault must still return
+            // immediately (the load is replayed); a clean check falls
+            // through to the injection point at the function tail. The
+            // returned fault is unchanged on both paths.
+            if (checkLoads) {
+                Fault viol_fault = checkViolations(it, inst);
+                if (viol_fault != NoFault)
+                    return viol_fault;
+            }
+        }
+    }
+
+    // LQ04 (LSU v3.2.10): the injection point, at the end of a successful
+    // executeLoad round. The entry is live and owns its just-issued request
+    // (LSQRequest::install ran inside initiateAcc); the ordinal-selected
+    // target moves valid/request into the LQEntry side channel — visibly
+    // valid=0, request=nullptr — until its commit/squash boundary
+    // (LSQUnit::lq04Restore). No pop, no early free/reuse; the returned
+    // fault, the response binding (pkt->senderState) and the data are
+    // untouched. The whole block is inert unless CHAOSLQ04 is mounted.
+    if (cpu->chaosLQ04 && load_fault == NoFault && inst->isLoad()) {
+        LQEntry &e = loadQueue[inst->lqIdx];
+        if (chaos_lq04::isEligible(e.valid(), e.hasRequest(),
+                                   inst->isSquashed(),
+                                   inst->isExecuted())) {
+            LSQRequest *req = e.request();
+            const uint64_t rid = req->req(0)->getReqInstSeqNum();
+            if (cpu->chaosLQ04->maybeSelect(
+                    inst->seqNum, inst->pcState().instAddr(), inst->lqIdx,
+                    inst->lqEntryGeneration, inst->executionAttemptId,
+                    inst->effAddr, inst->effSize, rid,
+                    inst->isDataPrefetch() || inst->isInstPrefetch())) {
+                const uint64_t occ = loadQueue.size();
+                e.corruptLifetime();
+                if (cpu->chaosPropagation)
+                    cpu->chaosPropagation->noteLQ04Injection(
+                        inst.get(), inst->lqIdx, inst->lqEntryGeneration,
+                        rid, inst->effAddr, inst->effSize, occ,
+                        loadQueue.size(), cpu->chaosLQ04->eligibleCount(),
+                        cpu->chaosLQ04->eventOrdinal(),
+                        cpu->chaosLQ04->injectedCount(),
+                        inst->executionAttemptId, inst->replayGeneration);
+            }
         }
     }
 
@@ -690,6 +862,7 @@ LSQUnit::executeLoad(const DynInstPtr &inst)
 Fault
 LSQUnit::executeStore(const DynInstPtr &store_inst)
 {
+    ++store_inst->executionAttemptId;
     // Make sure that a store exists.
     assert(storeQueue.size() != 0);
 
@@ -737,6 +910,33 @@ LSQUnit::executeStore(const DynInstPtr &store_inst)
 
     assert(store_fault == NoFault);
 
+    // SQ03: one-shot premature _canWB for the selected real store. The
+    // paired storesToWB increment keeps writebackStores/completeStore
+    // balanced; address, size and data are untouched. SC/atomic stores have
+    // their own canWB path and are excluded.
+    if (cpu->lsqFwd && !storeQueue[store_idx].canWB() &&
+        !store_inst->isStoreConditional() && !store_inst->isAtomic()) {
+        const bool canwb_before = storeQueue[store_idx].canWB();
+        const uint64_t stores_before = storesToWB;
+        if (cpu->lsqFwd->maybeSetCanWB(store_inst->seqNum, store_idx,
+                                       store_inst->sqEntryGeneration)) {
+            storeQueue[store_idx].canWB() = true;
+            ++storesToWB;
+            if (cpu->chaosPropagation) {
+                cpu->chaosPropagation->noteSQ03Injection(
+                    store_inst->seqNum,
+                    store_inst->pcState().instAddr(),
+                    store_inst->effAddr, store_inst->effSize,
+                    store_idx, store_inst->sqEntryGeneration,
+                    canwb_before, true, stores_before, storesToWB,
+                    curTick(), cpu->lsqFwd->sq03LastEligible(),
+                    cpu->lsqFwd->injectorSeed());
+            }
+            DPRINTF(LSQUnit, "CHAOS SQ03: set _canWB early for [sn:%lli] idx %d\n",
+                    store_inst->seqNum, (int)store_idx);
+        }
+    }
+
     if (store_inst->isStoreConditional() || store_inst->isAtomic()) {
         // Store conditionals and Atomics need to set themselves as able to
         // writeback if we haven't had a fault by here.
@@ -749,9 +949,33 @@ LSQUnit::executeStore(const DynInstPtr &store_inst)
 
 }
 
+// LQ04: restore a corrupted entry's lifetime at its commit/squash boundary.
+// The stashed request moves back to _request and the entry becomes valid
+// again, so the normal clear()/freeLSQEntry() path runs unchanged. No-op
+// for entries that were never corrupted.
+void
+LSQUnit::lq04Restore(LQEntry& entry, const char* reason)
+{
+    const DynInstPtr& inst = entry.instruction();
+    // LQ04: both observers are target-gated (noteRestore filters by the
+    // stored LQ entry identity; only a corrupted entry reaches this
+    // function at all), so non-target entries stay unlogged.
+    if (cpu->chaosLQ04)
+        cpu->chaosLQ04->noteRestore(inst->seqNum, inst->lqIdx,
+                                    inst->lqEntryGeneration, reason);
+    if (cpu->chaosPropagation) {
+        cpu->chaosPropagation->noteLQLifecycle(
+            inst->seqNum, inst->lqIdx, inst->lqEntryGeneration,
+            "restore", reason);
+    }
+    entry.restoreLifetime();
+}
+
 void
 LSQUnit::commitLoad()
 {
+    if (loadQueue.front().lq04Corrupt())
+        lq04Restore(loadQueue.front(), "commit");
     assert(loadQueue.front().valid());
 
     DynInstPtr inst = loadQueue.front().instruction();
@@ -768,6 +992,9 @@ LSQUnit::commitLoad()
                     inst->lastWakeDependents - inst->firstIssue));
     }
 
+    if (cpu->chaosPropagation)
+        cpu->chaosPropagation->noteLQLifecycle(
+            inst->seqNum, inst->lqIdx, inst->lqEntryGeneration, "free", "commit");
     loadQueue.front().clear();
     loadQueue.pop_front();
 
@@ -777,7 +1004,10 @@ LSQUnit::commitLoad()
 void
 LSQUnit::commitLoads(InstSeqNum &youngest_inst)
 {
-    assert(loadQueue.size() == 0 || loadQueue.front().valid());
+    // LQ04: the head may still be visibly invalid when the fault window has
+    // not closed yet; commitLoad() restores it before its own valid() check.
+    assert(loadQueue.size() == 0 || loadQueue.front().valid()
+            || loadQueue.front().lq04Corrupt());
 
     while (loadQueue.size() != 0 && loadQueue.front().instruction()->seqNum
             <= youngest_inst) {
@@ -807,6 +1037,11 @@ LSQUnit::commitStores(InstSeqNum &youngest_inst)
             x.canWB() = true;
 
             ++storesToWB;
+            if (cpu->lsqFwd)
+                cpu->lsqFwd->maybeSelectSP05(
+                    x.instruction()->seqNum, x.instruction()->sqIdx,
+                    x.instruction()->sqEntryGeneration, x.size(),
+                    x.instruction()->isDataPrefetch());
         }
     }
 }
@@ -863,6 +1098,54 @@ LSQUnit::writebackStores()
         DynInstPtr inst = storeWBIt->instruction();
         LSQRequest* request = storeWBIt->request();
 
+        // SP05 (v3.2.9): complete the selected store before its cache write
+        // is sent. The real completeStore() keeps the storesToWB decrement
+        // paired; skipping the send prevents a later response from calling
+        // completeStore a second time.
+        if (cpu->lsqFwd && !request->isSent() &&
+            cpu->lsqFwd->maybeCompleteSP05(inst->seqNum, inst->sqIdx,
+                                           inst->sqEntryGeneration, false)) {
+            DPRINTF(LSQUnit, "CHAOSLSQFwd SP05: completing [sn:%lli] before "
+                    "writeback\n", inst->seqNum);
+            // v3.3.3 (L-A05): the injection tick is NOT a commit tick. The
+            // real architectural commit was captured by noteCommit
+            // (commit_stage_capture); capture the fields needed by the
+            // post-completion writeback-suppressed record before
+            // completeStore() may clear the store-queue entry/request.
+            const Tick sp05_tick = curTick();
+            const uint64_t sp05_stores_before = (uint64_t)storesToWB;
+            const bool sp05_sent_before = request->isSent();
+            const uint64_t sp05_seq = inst->seqNum;
+            const uint64_t sp05_pc = inst->pcState().instAddr();
+            const Addr sp05_addr = inst->effAddr;
+            const unsigned sp05_size = request->mainReq()->getSize();
+            const uint64_t sp05_sq_idx = inst->sqIdx;
+            const uint64_t sp05_sq_gen = inst->sqEntryGeneration;
+            if (cpu->chaosPropagation)
+                cpu->chaosPropagation->noteSP05Injection(
+                    sp05_seq, sp05_pc, sp05_addr,
+                    sp05_size, sp05_sq_idx, sp05_sq_gen, false, true,
+                    sp05_stores_before,
+                    (uint64_t)(sp05_stores_before - 1), sp05_tick,
+                    cpu->lsqFwd->sp05Eligible(),
+                    reinterpret_cast<const uint8_t *>(storeWBIt->data()),
+                    request->_size);
+            completeStore(storeWBIt);
+            // [V3.3.3][SP05] Independent negative evidence: the entry
+            // entered the writeback stage but the cache write was suppressed
+            // before sendPacketToCache(). This is not a writeback event.
+            if (cpu->chaosPropagation)
+                cpu->chaosPropagation->noteSP05WritebackSuppressed(
+                    sp05_seq, sp05_pc, sp05_addr, sp05_size, sp05_sq_idx,
+                    sp05_sq_gen, true, sp05_sent_before, false, false, true,
+                    0, sp05_stores_before, (uint64_t)storesToWB, curTick());
+            if (!storeQueue.empty())
+                storeWBIt++;
+            else
+                storeWBIt = storeQueue.end();
+            continue;
+        }
+
         // Process store conditionals or store release after all previous
         // stores are completed
         if ((request->mainReq()->isLLSC() ||
@@ -886,14 +1169,24 @@ LSQUnit::writebackStores()
             memset(inst->memData, 0, request->_size);
         else
             memcpy(inst->memData, storeWBIt->data(), request->_size);
-        // Harpocrates SQ-data ACE: data consumed by the final memory
-        // writeback — closes its interval with ACE use (Task 3.2; SDC-ED
-        // Task 3.1 passes the slot for the per-slot wb ledger).
-        if (harp_enabled)
-            harp_cov_on_sq_consume(
-                (unsigned)(storeWBIt.idx() % storeQueue.capacity()));
 
         request->buildPackets();
+
+        // [DA04/SQ01][LSU v3.2.4] real SQ drain: the request (with its final
+        // byte-enable) is about to leave for the cache. Record the store's
+        // writeback with the SQ entry identity and data hash.
+        if (cpu->chaosPropagation) {
+            const RequestPtr &mr = request->mainReq();
+            if (mr && mr->hasVaddr()) {
+                cpu->chaosPropagation->noteStoreWriteback(
+                    inst->seqNum, storeWBIt.idx(), inst->sqEntryGeneration,
+                    mr->getVaddr(), request->_size,
+                    mr->getByteEnable(),
+                    reinterpret_cast<const uint8_t *>(storeWBIt->data()));
+                cpu->chaosPropagation->noteSQ03Writeback(
+                    inst->seqNum, curTick());
+            }
+        }
 
         DPRINTF(LSQUnit, "D-Cache: Writing back store idx:%i PC:%s "
                 "to Addr:%#x, data:%#x [sn:%lli]\n",
@@ -994,8 +1287,39 @@ LSQUnit::squash(const InstSeqNum &squashed_num)
             DPRINTF(HtmCpu, ">> htmStarts (%d) : htmStops-- (%d)\n",
               htmStarts, htmStops);
         }
+        if (loadQueue.back().lq04Corrupt())
+            lq04Restore(loadQueue.back(), "squash");
+        if (cpu->chaosPropagation) {
+            cpu->chaosPropagation->noteSquash(
+                loadQueue.back().instruction().get(), "lsq_squash",
+                squashed_num);
+            cpu->chaosPropagation->noteLQLifecycle(
+                loadQueue.back().instruction()->seqNum,
+                loadQueue.back().instruction()->lqIdx,
+                loadQueue.back().instruction()->lqEntryGeneration,
+                "free", "squash");
+        }
         // Clear the smart pointer to make sure it is decremented.
+
+        // ROB-M005 (round-3): passive per-victim record (read-only).
+        if (cpu->chaosROBFault) {
+            cpu->chaosROBFault->observeM005Squash(
+                "lsq", lsqID, squashed_num, "inst",
+                loadQueue.back().instruction().get());
+        }
+
         loadQueue.back().instruction()->setSquashed();
+        // [R6-A2/TERMINAL] The load is really being discarded: if it carries
+        // an injected fault, emit the true squash containment event before
+        // the entry (and its DynInst) is released.
+        if (MMUPropagation::instance()) {
+            MMUPropagation::instance()->noteSquashDiscarded(
+                loadQueue.back().instruction().get(), true,
+                "load_queue_uncommitted");
+            // [MMU-TRACE v1] Real squash witness for a traced request.
+            MMUPropagation::instance()->mmuNoteSquash(
+                loadQueue.back().instruction().get());
+        }
         loadQueue.back().clear();
 
         loadQueue.pop_back();
@@ -1063,8 +1387,36 @@ LSQUnit::squash(const InstSeqNum &squashed_num)
             stallingStoreIsn = 0;
         }
 
+        if (cpu->chaosPropagation) {
+            cpu->chaosPropagation->noteSquash(
+                storeQueue.back().instruction().get(), "lsq_squash",
+                squashed_num);
+            cpu->chaosPropagation->noteSQLifecycle(
+                storeQueue.back().instruction()->seqNum,
+                storeQueue.back().instruction()->sqIdx,
+                storeQueue.back().instruction()->sqEntryGeneration,
+                "free", "squash");
+        }
         // Clear the smart pointer to make sure it is decremented.
+
+        // ROB-M005 (round-3): passive per-victim record (read-only).
+        if (cpu->chaosROBFault) {
+            cpu->chaosROBFault->observeM005Squash(
+                "lsq", lsqID, squashed_num, "inst",
+                storeQueue.back().instruction().get());
+        }
+
         storeQueue.back().instruction()->setSquashed();
+        // [R6-A2/TERMINAL] Same true-discard containment for stores that
+        // never reached canWB (not committed, not architecturally visible).
+        if (MMUPropagation::instance()) {
+            MMUPropagation::instance()->noteSquashDiscarded(
+                storeQueue.back().instruction().get(), false,
+                "store_queue_uncommitted");
+            // [MMU-TRACE v1] Real squash witness for a traced request.
+            MMUPropagation::instance()->mmuNoteSquash(
+                storeQueue.back().instruction().get());
+        }
 
         // Must delete request now that it wasn't handed off to
         // memory.  This is quite ugly.  @todo: Figure out the proper
@@ -1132,26 +1484,8 @@ LSQUnit::writeback(const DynInstPtr &inst, PacketPtr pkt)
 
         if (inst->fault == NoFault) {
             // Complete access to copy data to proper place.
+            cacheFiNoteLoadPacket(inst.get(), pkt);
             inst->completeAcc(pkt);
-
-            // SDC-ED Task 3.1: load result written back to the PRF (via
-            // setRegOperand → CPU::setReg → regFile.setReg inside
-            // completeAcc — both ldr and ldp destinations, measured). Mark
-            // each renamed dest as "fresh load data" for the load-use
-            // distance histogram (birth = this cycle). The first
-            // commit-confirmed consumption closes the interval.
-            if (harp_enabled) {
-                for (size_t d = 0; d < inst->numDestRegs(); ++d) {
-                    const PhysRegIdPtr reg = inst->renamedDestIdx(d);
-                    const auto cls = reg->classValue();
-                    if (cls == IntRegClass)
-                        harp_cov_on_load_wb(0, reg->index());
-                    else if (cls == FloatRegClass)
-                        harp_cov_on_load_wb(1, reg->index());
-                    else if (cls == VecRegClass || cls == VecElemClass)
-                        harp_cov_on_load_wb(2, reg->index());
-                }
-            }
         } else {
             // If the instruction has an outstanding fault, we cannot complete
             // the access as this discards the current fault.
@@ -1187,6 +1521,18 @@ LSQUnit::writeback(const DynInstPtr &inst, PacketPtr pkt)
         }
     }
 
+    // FW05: a forwarded load reaches writeback without a memory response,
+    // so completeDataAccess did not emit its register writeback. The tracer
+    // emits it here from the PRF (pending_chain_wb is empty for this path).
+    if (cpu->chaosPropagation && inst->isLoad())
+        cpu->chaosPropagation->noteChainWriteback(inst.get());
+
+    // [MMU-TRACE v1] Register-writeback observation for traced MMU
+    // requests (after completeAcc, before the instruction is queued to
+    // commit). Observation only.
+    if (MMUPropagation::instance())
+        MMUPropagation::instance()->mmuNoteWriteback(inst.get());
+
     // Need to insert instruction into queue to commit
     iewStage->instToCommit(inst);
 
@@ -1200,14 +1546,11 @@ void
 LSQUnit::completeStore(typename StoreQueue::iterator store_idx)
 {
     assert(store_idx->valid());
+    const bool sp05_canwb_before = store_idx->canWB();
+    const bool sp05_completed_before = store_idx->completed();
+    const int sp05_stw_before = storesToWB;
     store_idx->completed() = true;
     --storesToWB;
-    // Harpocrates SQ-data ACE: SQ entry cleared — interval closes
-    // (un-consumed = squashed/never-forwarded = un-ACE) (Task 3.2; SDC-ED
-    // Task 3.1 passes the slot for the per-slot ledger).
-    if (harp_enabled)
-        harp_cov_on_sq_free(
-            (unsigned)(store_idx.idx() % storeQueue.capacity()));
     // A bit conservative because a store completion may not free up entries,
     // but hopefully avoids two store completions in one cycle from making
     // the CPU tick twice.
@@ -1217,6 +1560,13 @@ LSQUnit::completeStore(typename StoreQueue::iterator store_idx)
     /* We 'need' a copy here because we may clear the entry from the
      * store queue. */
     DynInstPtr store_inst = store_idx->instruction();
+    if (cpu->chaosPropagation) {
+        cpu->chaosPropagation->noteSQLifecycle(
+            store_inst->seqNum, store_inst->sqIdx,
+            store_inst->sqEntryGeneration, "free", "complete");
+        cpu->chaosPropagation->noteSQ03Complete(
+            store_inst->seqNum, curTick());
+    }
     if (store_idx == storeQueue.begin()) {
         do {
             storeQueue.front().clear();
@@ -1246,6 +1596,13 @@ LSQUnit::completeStore(typename StoreQueue::iterator store_idx)
     }
 
     store_inst->setCompleted();
+
+    if (cpu->chaosPropagation && cpu->lsqFwd &&
+        cpu->lsqFwd->consumeSP05Trace(store_inst->seqNum))
+        cpu->chaosPropagation->noteSP05Complete(
+            store_inst->seqNum, store_inst->sqIdx, store_inst->sqEntryGeneration,
+            sp05_canwb_before, sp05_completed_before,
+            (uint64_t)sp05_stw_before, (uint64_t)storesToWB, false, curTick());
 
     if (needsTSO) {
         storeInFlight = false;
@@ -1400,6 +1757,10 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
         (load_idx != loadQueue.head() || !load_inst->isAtCommit())) {
         // Tell IQ/mem dep unit that this instruction will need to be
         // rescheduled eventually
+        ++load_inst->replayGeneration;
+        if (cpu->chaosPropagation)
+            cpu->chaosPropagation->noteReplay(load_inst.get(),
+                                              "strictly_ordered_load");
         iewStage->rescheduleMemInst(load_inst);
         load_inst->clearIssued();
         load_inst->effAddrValid(false);
@@ -1516,6 +1877,33 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
             }
 
             if (coverage == AddrRangeCoverage::FullAddrRangeCoverage) {
+                // FW02 (LSU v3.2 F6): a real full-coverage older-store /
+                // younger-load pair is the trigger. On the one-shot fire,
+                // skip this forwarding match and fall through to the normal
+                // memory access instead. This is a conditional false miss;
+                // no forwarded bytes are mutated.
+                if (cpu->lsqFwd &&
+                    cpu->lsqFwd->maybeSuppressForwarding(
+                        load_inst->seqNum, store_it->instruction()->seqNum,
+                        request->mainReq()->getVaddr(),
+                        request->mainReq()->getSize())) {
+                    DPRINTF(LSQUnit,
+                            "FW02 suppressed forwarding for load [sn:%lli] "
+                            "from store [sn:%lli]\n",
+                            load_inst->seqNum,
+                            store_it->instruction()->seqNum);
+                    if (cpu->chaosPropagation) {
+                        cpu->chaosPropagation->noteForwarding(
+                            cpu->lsqFwd->lastFwdPtag(),
+                            load_inst->seqNum,
+                            store_it->instruction()->seqNum,
+                            request->mainReq()->getVaddr(),
+                            request->mainReq()->getSize(),
+                            (const uint8_t *)store_it->data(),
+                            store_it->size(), nullptr, 0, true, true);
+                    }
+                    break;
+                }
                 // Get shift amount for offset into the store's data.
                 int shift_amt = request->mainReq()->getVaddr() -
                     store_it->instruction()->effAddr;
@@ -1529,22 +1917,74 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
                     memset(load_inst->memData, 0,
                             request->mainReq()->getSize());
                 else {
-                    // S6-1/S6-2: CHAOSLSQFwd source substitution. Let the
-                    // injector pick the memcpy source — by default returns
-                    // cur_data (no-op); in fwd_source_sub/stale_line_replay
-                    // mode returns a stale historical buffer (wrong-store
-                    // forwarding / stale-line replay). Hot-path: lsqFwd==
-                    // nullptr or prob==0 -> cur_data.
-                    uint8_t *fwd_src = (uint8_t*)(store_it->data() + shift_amt);
+                    // §2.4 fwd_source_sub (F5, Phase 4.2 — method1
+                    // wrong-source forwarding): give the injector a chance
+                    // to copy from an OLDER SQ entry instead of the true
+                    // source. Scan further down (older) the SQ for the first
+                    // entry with data; if none exists the injector gets
+                    // alt_src=nullptr and declines (no eligible event).
+                    bool substituted = false;
                     if (cpu->lsqFwd) {
-                        fwd_src = cpu->lsqFwd->pickSource(
-                            (uint8_t*)(store_it->data() + shift_amt),
-                            request->mainReq()->getSize(),
-                            request->mainReq()->getVaddr());
+                        const SQEntry *alt = nullptr;
+                        auto alt_it = store_it;
+                        while (alt_it != storeWBIt) {
+                            alt_it--;
+                            if (alt_it->size() != 0 && !alt_it->isAllZeros()
+                                && alt_it->data()) {
+                                alt = &(*alt_it);
+                                break;
+                            }
+                        }
+                        if (cpu->lsqFwd->fw05Mode()) {
+                            DPRINTF(LSQUnit, "CHAOSLSQFwd FW05 probe: load "
+                                    "[sn:%lli] true [sn:%lli] alt=%s\n",
+                                    load_inst->seqNum,
+                                    store_it->instruction()->seqNum,
+                                    alt ? "yes" : "no");
+                        }
+                        if (alt) {
+                            // FW05 (v3.2.7): strict single wrong-source
+                            // substitution. The nearest older store with
+                            // data is the candidate; the rule requires it
+                            // to cover the whole load and to hold different
+                            // bytes (no multi-store splice).
+                            substituted =
+                                cpu->lsqFwd->maybeSubstituteFW05(
+                                    load_inst->memData,
+                                    request->mainReq()->getSize(),
+                                    request->mainReq()->getVaddr(),
+                                    load_inst->seqNum,
+                                    load_inst->pcState().instAddr(),
+                                    store_it->instruction()->seqNum,
+                                    store_it->instruction()->effAddr,
+                                    store_it->size(),
+                                    (const uint8_t *)store_it->data(),
+                                    alt->instruction()->seqNum,
+                                    alt->instruction()->effAddr,
+                                    alt->size(),
+                                    (const uint8_t *)alt->data(),
+                                    store_it->instruction()->sqIdx,
+                                    store_it->instruction()->sqEntryGeneration,
+                                    load_inst->lqIdx,
+                                    load_inst->lqEntryGeneration,
+                                    load_inst->executionAttemptId);
+                            if (!substituted) {
+                                substituted =
+                                    cpu->lsqFwd->maybeSubstituteSource(
+                                        load_inst->memData,
+                                        (const uint8_t *)(store_it->data())
+                                            + shift_amt,
+                                        request->mainReq()->getSize(),
+                                        (const uint8_t *)(alt->data()),
+                                        alt->size(),
+                                        request->mainReq()->getVaddr());
+                            }
+                        }
                     }
-                    memcpy(load_inst->memData,
-                        fwd_src,
-                        request->mainReq()->getSize());
+                    if (!substituted)
+                        memcpy(load_inst->memData,
+                            store_it->data() + shift_amt,
+                            request->mainReq()->getSize());
                 }
 
                 // CHAOSLSQFwd: optionally corrupt the just-forwarded data,
@@ -1557,6 +1997,21 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
                                          request->mainReq()->getSize(),
                                          request->mainReq()->getVaddr());
                 }
+                if (cpu->chaosPropagation) {
+                    cpu->chaosPropagation->noteForwarding(
+                        0, load_inst->seqNum,
+                        store_it->instruction()->seqNum,
+                        request->mainReq()->getVaddr(),
+                        request->mainReq()->getSize(),
+                        (const uint8_t *)store_it->data(), store_it->size(),
+                        load_inst->memData,
+                        request->mainReq()->getSize(), false, false);
+                }
+
+                // LSU W2 F6 event source (09 §2.1 map): a store-to-load
+                // forward just happened. Single-consumer notify; the F6
+                // injector (if any) decides whether to fire at this event.
+                chaosLsuF6Observe(ChaOSLsuEvent::SqForward);
 
                 DPRINTF(LSQUnit, "Forwarding from store idx %i to load to "
                         "addr %#x\n", store_it._idx,
@@ -1612,20 +2067,23 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
                 // We'll say this has a 1 cycle load-store forwarding latency
                 // for now.
                 // @todo: Need to make this a parameter.
-                cpu->schedule(wb, curTick());
+                // §2.4 F6 phase_offset (Phase 4.7 — the REAL method3
+                // forward-path phase proxy): the injector may delay this
+                // forward's writeback by N CPU cycles (a forward-timing
+                // race — the consumer's read window vs the writeback's
+                // landing). Nullptr / no-fire / other modes = Cycles(0),
+                // identical to the original curTick() schedule.
+                Cycles fwd_delay(0);
+                if (cpu->lsqFwd) {
+                    fwd_delay = cpu->lsqFwd->maybeDelayForward(
+                        request->mainReq()->getVaddr(),
+                        request->mainReq()->getSize());
+                }
+                cpu->schedule(wb, curTick() +
+                              fwd_delay * cpu->clockPeriod());
 
                 // Don't need to do anything special for split loads.
                 ++stats.forwLoads;
-
-                // SDC-ED Task 3.1: store→load forwarding succeeded — the
-                // store's data is consumed IN THE SQ (never leaves as the
-                // writeback's memory request for these bytes). Per-slot
-                // event for the forward ledger (slot id = absolute SQ index
-                // mod capacity — the stable data-array position; the
-                // collector maps it onto its sq_state vector).
-                if (harp_enabled)
-                    harp_cov_on_sq_forward(
-                        (unsigned)(store_it._idx % storeQueue.capacity()));
 
                 return NoFault;
             } else if (
@@ -1650,7 +2108,28 @@ LSQUnit::read(LSQRequest *request, ssize_t load_idx)
 
                 // Tell IQ/mem dep unit that this instruction will need to be
                 // rescheduled eventually
-                iewStage->rescheduleMemInst(load_inst);
+                ++load_inst->replayGeneration;
+                if (cpu->chaosPropagation)
+                    cpu->chaosPropagation->noteReplay(
+                        load_inst.get(), "partial_forward_mismatch");
+                // RP01 (LSU v3.2.12): the ordinal-selected eligible event
+                // skips exactly this reschedule call. Everything else in
+                // the branch is untouched: the stall record above, the
+                // ++replayGeneration, clearIssued(), effAddrValid(false),
+                // request->discard(), load_entry.setRequest(nullptr) and
+                // the NoFault return below. Wake-up audit (task-14): no
+                // other path re-issues the skipped load — the store-
+                // completion replayMemInst only drains instsToReplay,
+                // which this call alone feeds.
+                if (!(cpu->lsqFwd &&
+                      cpu->lsqFwd->maybeSkipPartialReplay(
+                          load_inst->seqNum, load_inst->lqIdx,
+                          load_inst->lqEntryGeneration,
+                          store_it->instruction()->seqNum,
+                          load_inst->replayGeneration,
+                          load_inst->pcState().instAddr()))) {
+                    iewStage->rescheduleMemInst(load_inst);
+                }
                 load_inst->clearIssued();
                 load_inst->effAddrValid(false);
                 ++stats.rescheduledLoads;
@@ -1731,14 +2210,22 @@ LSQUnit::write(LSQRequest *request, uint8_t *data, ssize_t store_idx)
     // copy data into the storeQueue only if the store request has valid data
     if (!(request->req()->getFlags() & Request::CACHE_BLOCK_ZERO) &&
         !request->req()->isCacheMaintenance() &&
-        !request->req()->isAtomic()) {
+        !request->req()->isAtomic())
         memcpy(storeQueue[store_idx].data(), data, size);
-        // Harpocrates SQ-data ACE: store data now resident in the SQ
-        // data field — opens its interval (Task 3.2; SDC-ED Task 3.1
-        // passes the slot for the per-slot ledger).
-        if (harp_enabled)
-            harp_cov_on_sq_write(
-                (unsigned)(store_idx % storeQueue.capacity()));
+
+    // SQ01 (LSU v3.2.3): corrupt the SQ entry's byte0 after the copy, before
+    // forwarding/writeback can consume it. Data-only: the entry, request and
+    // all SQ state stay intact.
+    if (cpu->lsqFwd && !(request->req()->getFlags() & Request::CACHE_BLOCK_ZERO)
+            && !request->req()->isCacheMaintenance()
+            && !request->req()->isAtomic()) {
+        const DynInstPtr &store_inst = storeQueue[store_idx].instruction();
+        if (store_inst) {
+            cpu->lsqFwd->maybeCorruptStoreData(
+                reinterpret_cast<uint8_t *>(storeQueue[store_idx].data()),
+                size, request->mainReq()->getVaddr(), store_inst->seqNum,
+                store_inst->sqIdx, store_inst->sqEntryGeneration);
+        }
     }
 
     // This function only writes the data to the store queue, so no fault
@@ -1753,6 +2240,31 @@ LSQUnit::getLoadHeadSeqNum()
         return loadQueue.front().instruction()->seqNum;
     else
         return 0;
+}
+
+// [LSU][STRICT-E2E] Read-only RP01 observability.  Scans the LQ for the
+// dynamic instruction and reports its entry state.  Nothing is mutated and
+// the entry is never moved/freed here.
+bool
+LSQUnit::chaosLoadState(InstSeqNum seq, bool &valid, bool &has_request,
+                        bool &outstanding, bool &lq04_corrupt,
+                        uint64_t &generation, unsigned &size, Addr &addr)
+{
+    for (int i = 0; i < loadQueue.size(); ++i) {
+        LQEntry &e = loadQueue[i];
+        if (!e.instruction() || e.instruction()->seqNum != seq)
+            continue;
+        valid = e.valid();
+        has_request = e.hasRequest();
+        outstanding = e.hasRequest() && e.request() &&
+                      e.request()->isAnyOutstandingRequest();
+        lq04_corrupt = e.lq04Corrupt();
+        generation = e.instruction()->lqEntryGeneration;
+        size = e.size();
+        addr = e.instruction()->effAddr;
+        return true;
+    }
+    return false;
 }
 
 InstSeqNum

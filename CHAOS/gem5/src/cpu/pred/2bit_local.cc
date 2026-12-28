@@ -44,6 +44,7 @@
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "debug/Fetch.hh"
+#include "cpu/o3/CHAOSBPU/CHAOSBPUFI.hh"  // BPU-M005 hook
 
 namespace gem5
 {
@@ -109,6 +110,13 @@ LocalBP::lookup(ThreadID tid, Addr branch_addr, void * &bp_history)
 
     taken = getPrediction(counter_val);
 
+    // BPU-M005 hook: record the P probe lookup (same static PC) reading the
+    // counter after the preceding U update.
+    if (auto *fi = chaosBpuFi()) {
+        fi->observeLocalLookup(tid, branch_addr, local_predictor_idx,
+                               (int)counter_val, taken);
+    }
+
     return taken;
 }
 
@@ -129,6 +137,22 @@ LocalBP::update(ThreadID tid, Addr branch_addr, bool taken, void *&bp_history,
     local_predictor_idx = getLocalIndex(branch_addr);
 
     DPRINTF(Fetch, "Looking up index %#x\n", local_predictor_idx);
+
+    // BPU-M005 observation: record every non-squashed commit update (all PCs)
+    // with its index, for the same-index write audit (U/P exclusivity).
+    if (auto *fi = chaosBpuFi()) {
+        fi->observeLocalUpdateAudit(tid, branch_addr, local_predictor_idx,
+                                    (int)localCtrs[local_predictor_idx], taken);
+    }
+
+    // BPU-M005 hook: single-shot suppression of the threshold counter write
+    // (after index resolution, before the counter increment/decrement).
+    if (auto *fi = chaosBpuFi()) {
+        if (fi->dropLocalUpdate(tid, branch_addr, local_predictor_idx,
+                                (int)localCtrs[local_predictor_idx], taken)) {
+            return;  // drop the write; counter stays at the old value
+        }
+    }
 
     if (taken) {
         DPRINTF(Fetch, "Branch updated as taken.\n");

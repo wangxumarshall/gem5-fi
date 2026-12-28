@@ -39,18 +39,19 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include "cpu/o3/FPUInjector.hh"
 #include "cpu/o3/inst_queue.hh"
-
-// S8-1b (plan §5.5): CHAOSIQ wake_omit/wake_phase hook (wake-dependents
-// corruption — the dependent is re-queued rather than woken).
-#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
+#include "cpu/o3/disp_fi.hh"
 
 #include <limits>
 #include <vector>
 
 #include "base/logging.hh"
+#include "cpu/o3/cpu.hh"
+#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-3 M005 IQ squash obs
 #include "cpu/o3/dyn_inst.hh"
 #include "cpu/o3/fu_pool.hh"
+#include "cpu/o3/iex_fault.hh"
 #include "cpu/o3/limits.hh"
 #include "debug/IQ.hh"
 #include "enums/OpClass.hh"
@@ -64,131 +65,6 @@ using std::list;
 
 namespace gem5
 {
-
-// Harpocrates IBR collector hook (harp plan Task 4.1). Defined in
-// CHAOSCov/CHAOSCov.cc; no-op unless a CHAOSCov analyzer is mounted.
-void harp_cov_on_fu_issue(int fu_class, uint64_t src_bits);
-// SDC-ED Task 3.2: FP source-lane value classes at the same issue point.
-void harp_cov_on_fu_issue_value(int fu_class, int n_lanes, const int *cls);
-// SDC-ED Task 4.3: IntAdd/IntMul operand pairs at the same issue point.
-void harp_cov_on_add_issue(uint64_t a, uint64_t b);
-void harp_cov_on_mul_issue(uint64_t a, uint64_t b);
-extern bool harp_enabled;
-
-// Map an OpClass to the paper's four FU classes; -1 = not tracked.
-// (SSE-FP correspondence on AArch64: NEON float ops map to the FP
-// classes, matching the paper's SSE FP adder/multiplier.)
-static inline int
-harp_fu_class_of(OpClass op_class)
-{
-    switch (op_class) {
-      case IntAluOp:            return 0;  // IntAdd
-      case IntMultOp:           return 1;  // IntMul
-      case FloatAddOp:
-      case SimdFloatAddOp:
-      case SimdAddOp:
-      case SimdAddAccOp:        return 2;  // FPAdd
-      case FloatMultOp:
-      case FloatMultAccOp:
-      case SimdFloatMultOp:
-      case SimdFloatMultAccOp:
-      case SimdMultOp:
-      case SimdMultAccOp:       return 3;  // FPMul
-      default:                  return -1;
-    }
-}
-
-// Sum of source-operand widths (bits) of the issued instruction: the
-// IBR numerator's "effective input bits". (o3::-qualified: this file's
-// gem5-level scope precedes namespace o3, where DynInstPtr lives.)
-static inline uint64_t
-harp_src_bits_of(const o3::DynInstPtr &inst)
-{
-    uint64_t bits = 0;
-    for (size_t i = 0; i < inst->numSrcRegs(); ++i) {
-        const RegId &reg = inst->srcRegIdx(i);
-        switch (reg.classValue()) {
-          case IntRegClass:
-          case FloatRegClass:   bits += 64; break;   // scalar GPR/FPR
-          case VecRegClass:     bits += 128; break;  // NEON full width
-          case VecElemClass:    bits += 64; break;   // D-register element
-          case CCRegClass:      bits += 4;  break;
-          default: break;  // misc etc. contribute 0 (not FU datapath)
-        }
-    }
-    return bits;
-}
-
-// SDC-ED Task 3.2: classify a 64-bit IEEE754 double pattern.
-//   0=normal 1=subnormal 2=NaN 3=Inf 4=zero
-static inline int
-harp_fp_class_of(uint64_t bits)
-{
-    const uint64_t expo = (bits >> 52) & 0x7ff;   // exponent field
-    const uint64_t mant = bits & ((1ULL << 52) - 1);
-    if (expo == 0)
-        return mant ? 1 : 4;                      // subnormal : zero
-    if (expo == 0x7ff)
-        return mant ? 2 : 3;                      // NaN : Inf
-    return 0;                                     // normal
-}
-
-// Classify the FP source operands of an issued FP-class instruction.
-// Read safety (verified in the call chain): results reach the PRF via
-// setRegOperand AT EXECUTE (ISA semantics, operands.isa), dependents
-// wake in writebackInsts — so at the scheduleReadyInsts issue point of
-// a CanIssue instruction every source value is already resident in the
-// phys reg file (this is the same read path the CHAOSFPU source-read
-// hook corrupts, i.e. the final post-forwarding value).
-//   FloatRegClass sources: one 64-bit lane (scalar FP).
-//   VecRegClass sources: two 64-bit lanes (NEON 128b) via the blob
-//   overload — the RegVal overload only covers scalar-width reads.
-// VecElemClass: D-register element = one 64-bit lane.
-static inline void
-harp_fp_value_classes_of(const o3::DynInstPtr &inst, int out[8],
-                         int &n_lanes)
-{
-    uint64_t lo = 0, hi = 0;
-    n_lanes = 0;
-    for (size_t i = 0; i < inst->numSrcRegs() && n_lanes < 8; ++i) {
-        const PhysRegIdPtr preg = inst->renamedSrcIdx(i);
-        if (preg->is(InvalidRegClass)) continue;
-        const auto rc = preg->classValue();
-        if (rc == FloatRegClass) {
-            const RegVal v = inst->cpu->getReg(preg, inst->threadNumber);
-            out[n_lanes++] = harp_fp_class_of((uint64_t)v);
-        } else if (rc == VecRegClass) {
-            uint8_t blob[16] = {0};
-            inst->cpu->getReg(preg, blob, inst->threadNumber);
-            memcpy(&lo, blob, 8);
-            memcpy(&hi, blob + 8, 8);
-            out[n_lanes++] = harp_fp_class_of(lo);
-            out[n_lanes++] = harp_fp_class_of(hi);
-        } else if (rc == VecElemClass) {
-            const RegVal v = inst->cpu->getReg(preg, inst->threadNumber);
-            out[n_lanes++] = harp_fp_class_of((uint64_t)v);
-        }
-    }
-}
-
-// SDC-ED Task 4.3: capture the first two integer source operands of an
-// issued instruction (same read-safety argument as the FP helper —
-// values are PRF-resident at the issue point of a CanIssue inst).
-// Returns false if fewer than two int sources (e.g. mov-immediate).
-static inline bool
-harp_two_int_srcs(const o3::DynInstPtr &inst, uint64_t &a, uint64_t &b)
-{
-    int got = 0;
-    for (size_t i = 0; i < inst->numSrcRegs() && got < 2; ++i) {
-        const PhysRegIdPtr preg = inst->renamedSrcIdx(i);
-        if (preg->is(InvalidRegClass)) continue;
-        if (preg->classValue() != IntRegClass) continue;
-        const RegVal v = inst->cpu->getReg(preg, inst->threadNumber);
-        if (got == 0) a = (uint64_t)v; else b = (uint64_t)v;
-        got++;
-    }
-    return got >= 2;
-}
 
 namespace o3
 {
@@ -315,7 +191,11 @@ IQUnit::numFreeEntries(const DynInstPtr &inst) const
     if (op_class != No_OpClass && !_fuPool->isCapable(op_class)) {
         return 0;
     } else {
-        return numFreeEntries(tid);
+        // DISP-M003: the truthful free count is computed first; the injector
+        // may one-shot report it as 0 for the gated target admission query.
+        unsigned raw = numFreeEntries(tid);
+        return DispFI::admissionQuery(const_cast<IQUnit *>(this),
+                                      inst.get(), raw, true);
     }
 }
 
@@ -337,6 +217,12 @@ InstructionQueue::FUCompletion::process()
     if (freeFU) {
         iqPtr->processFUCompletion(inst, fuPool, fuIdx);
     } else {
+        // Pipelined FUs are freed at issue time, but the instruction still
+        // completes after opLatency. This completion event is the only
+        // place the ISU evidence stream can observe that duration.
+        if (iqPtr->cpu && iqPtr->cpu->chaosIQ)
+            iqPtr->cpu->chaosIQ->isuNoteFUComplete(inst, fuIdx, fuPool,
+                                                   false);
         iqPtr->processFUCompletion(inst, nullptr, -1);
     }
     inst = NULL;
@@ -814,7 +700,61 @@ InstructionQueue::insert(const DynInstPtr &new_inst)
 
     auto iq = findIQ(new_inst);
     assert(iq);
+    // DISP-M001: after native findIQ, the injector may replace ONLY this
+    // dynamic instruction's IQ owner with another real, capable, free IQ.
+    if (DispFI::enabled() && DispFI::isTarget(new_inst.get())) {
+        int normal_idx = -1;
+        for (size_t k = 0; k < iqs.size(); k++)
+            if (iqs[k] == iq) { normal_idx = (int)k; break; }
+        unsigned nfree = iq->numFreeEntries(new_inst);
+        int alt_idx = -1;
+        for (size_t k = 0; k < iqs.size(); k++) {
+            if ((int)k == normal_idx) continue;
+            if (iqs[k]->numFreeEntries(new_inst) > 0) { alt_idx = (int)k; break; }
+        }
+        unsigned afree = (alt_idx >= 0) ? iqs[alt_idx]->numFreeEntries(new_inst) : 0;
+        uint64_t fcap = 0;
+        if (alt_idx >= 0) {
+            fcap = (new_inst->opClass() == No_OpClass ||
+                    iqs[alt_idx]->fuPool()->isCapable(new_inst->opClass())) ? 1 : 0;
+        }
+        int chosen = DispFI::iqRouteDecision(new_inst.get(), normal_idx,
+                        alt_idx, nfree, afree, (int)iqs.size(),
+                        (int)new_inst->opClass(), fcap);
+        if (chosen >= 0 && chosen < (int)iqs.size()) iq = iqs[chosen];
+    }
     iq->insert(new_inst);
+    {
+        int used = -1;
+        for (size_t k = 0; k < iqs.size(); k++)
+            if (iqs[k] == iq) { used = (int)k; break; }
+        DispFI::onIQInsert(new_inst.get(), used);
+    }
+
+    // ISU 5x3: lifecycle trace + M001 local-ready-early eligibility. This
+    // runs BEFORE addToDependents so the mutation can prevent the source
+    // from being registered on the dependency chain.
+    if (chaosIQ)
+        chaosIQ->isuOnInsert(new_inst->threadNumber, new_inst);
+
+    // W5.11 CHAOSIQ D50-D54 (ooo 04-design-matrix R51-R55): the entry's
+    // int source-TAG write — the hook sits BEFORE addToDependents so the
+    // dependency graph, the scoreboard check and the issue-time operand
+    // read all follow the corrupted tag. nullptr / other modes = no-op.
+    if (chaosIQ)
+        chaosIQ->maybeCorruptTag(new_inst->threadNumber, new_inst);
+
+    // W5.10 CHAOSIQ D47 (R48, ready位·提前置位): force ONE not-yet-ready
+    // int source slot's ready bit BEFORE addToDependents — the per-slot
+    // bit keeps the entry OFF that slot's dependency chain (no later wake
+    // can re-mark / re-queue it: the scheduleReadyInsts assert(iq)
+    // double-issue artifact is impossible), and the incremented counter
+    // makes a last-unready-slot entry issueable on the normal addIfReady
+    // right below — it issues and reads the pre-writeback physreg cell
+    // (the stale-value silent-SDC path).
+    // nullptr / other modes = no-op.
+    if (chaosIQ)
+        chaosIQ->maybeReadyEarly(new_inst->threadNumber, new_inst);
 
     // Look through its source registers (physical regs), and mark any
     // dependencies.
@@ -961,7 +901,11 @@ InstructionQueue::processFUCompletion(const DynInstPtr &inst, FUPool *fu_pool,
 
     if (fu_pool) {
         assert(fu_idx > -1);
+        if (cpu && cpu->chaosIQ)
+            cpu->chaosIQ->isuNoteFUComplete(inst, fu_idx, fu_pool, false);
         fu_pool->freeUnitNextCycle(fu_idx);
+        if (cpu && cpu->chaosIQ)
+            cpu->chaosIQ->isuNoteFUFree(inst, fu_idx, fu_pool);
     }
 
     // @todo: Ensure that these FU Completions happen at the beginning
@@ -1045,8 +989,38 @@ InstructionQueue::scheduleReadyInsts()
         IQUnit *iq = issuing_inst->iq;
         assert(iq);
         auto fu_pool = iq->fuPool();
+
+        // ISU 5x3 M003: one eligible traversal may skip this ready load
+        // without popping/erasing/reordering the ready entry, changing the
+        // issue budget, or reserving a FU.
+        if (chaosIQ && chaosIQ->isuMaybeSkipLoad(issuing_inst,
+                                                 total_issued, totalWidth,
+                                                 fu_pool)) {
+            unsigned rq_size = readyInsts[op_class].size();
+            uint64_t rq_top = readyInsts[op_class].empty()
+                            ? 0 : readyInsts[op_class].top()->seqNum;
+            chaosIQ->isuNoteSkipAfter(issuing_inst, rq_size, rq_top);
+            ++order_it;
+            continue;
+        }
+        if (chaosIQ)
+            chaosIQ->isuNoteReselectIssue(issuing_inst);
+
+        // W5.12 CHAOSIQ D55 (ooo 04-design-matrix R56, 分发端口选择逻辑·
+        // 状态翻转): the FU-SELECTION class for this µop — the injector
+        // may swap it (IntAlu <-> IntMult, the design's binary
+        // ALU-vs-MDU route). Only getUnit/getOpLatency/isPipelined (the
+        // port + latency accounting) see the misrouted class; the value
+        // still comes from inst->execute() (spike C). The queue and
+        // stats keep the TRUE op_class. No injector = fu_class == op_class.
+        OpClass fu_class = op_class;
+        if (chaosIQ && op_class != No_OpClass) {
+            chaosIQ->maybeMisrouteFU(issuing_inst, fu_class);
+            chaosIQ->isuMaybeRouteFU(issuing_inst, fu_class, fu_pool,
+                                     total_issued, totalWidth);
+        }
         if (op_class != No_OpClass) {
-            idx = fu_pool->getUnit(op_class);
+            idx = fu_pool->getUnit(fu_class);
             if (issuing_inst->isFloating()) {
                 iqIOStats.fpAluAccesses++;
             } else if (issuing_inst->isVector()) {
@@ -1055,41 +1029,14 @@ InstructionQueue::scheduleReadyInsts()
                 iqIOStats.intAluAccesses++;
             }
             if (idx > FUPool::NoFreeFU) {
-                op_latency = fu_pool->getOpLatency(op_class);
+                op_latency = fu_pool->getOpLatency(fu_class);
             }
         }
-
-        // Harpocrates IBR: this instruction is issuing (to an FU, or
-        // needs no FU for its op) — count its effective input bits into
-        // the matching FU class ledger (Task 4.1).
-        if (harp_enabled) {
-            const int fc = harp_fu_class_of(op_class);
-            if (fc >= 0) {
-                harp_cov_on_fu_issue(fc, harp_src_bits_of(issuing_inst));
-                // SDC-ED Task 3.2: FP classes also get a value-class
-                // profile of their source lanes (software masking is
-                // value-dependent — the FSU coverage axis beyond IBR).
-                if (fc >= 2) {
-                    int lane_cls[8], n_lanes = 0;
-                    harp_fp_value_classes_of(issuing_inst, lane_cls, n_lanes);
-                    if (n_lanes)
-                        harp_cov_on_fu_issue_value(fc, n_lanes, lane_cls);
-                }
-                // SDC-ED Task 4.3: IntAdd/IntMul issues feed the
-                // closed-form datapath differential (1-in-16 sampled
-                // inside CHAOSCov — adder zero-masking confirmation,
-                // multiplier real-masking profile).
-                if (fc == 0 || fc == 1) {
-                    uint64_t a = 0, b = 0;
-                    if (harp_two_int_srcs(issuing_inst, a, b)) {
-                        if (fc == 0)
-                            harp_cov_on_add_issue(a, b);
-                        else
-                            harp_cov_on_mul_issue(a, b);
-                    }
-                }
-            }
-        }
+        bool fu_pipelined = (idx > FUPool::NoFreeFU)
+            ? fu_pool->isPipelined(fu_class) : false;
+        if (chaosIQ)
+            chaosIQ->isuNoteFUGrant(issuing_inst, op_class, fu_class, idx,
+                                    op_latency, fu_pipelined, fu_pool);
 
         // If we have an instruction that doesn't require a FU, or a
         // valid FU, then schedule for execution.
@@ -1101,8 +1048,11 @@ InstructionQueue::scheduleReadyInsts()
 
                 // Add the FU onto the list of FU's to be freed next
                 // cycle if we used one.
-                if (idx >= 0)
+                if (idx >= 0) {
                     fu_pool->freeUnitNextCycle(idx);
+                    if (chaosIQ)
+                        chaosIQ->isuNoteFUFree(issuing_inst, idx, fu_pool);
+                }
 
                 // CPU has no capable FU for the instruction
                 // but this may be OK if the instruction gets
@@ -1114,7 +1064,7 @@ InstructionQueue::scheduleReadyInsts()
                   issuing_inst->setNoCapableFU();
             } else {
                 assert(idx != FUPool::NoCapableFU);
-                bool pipelined = fu_pool->isPipelined(op_class);
+                bool pipelined = fu_pipelined;
                 // Generate completion event for the FU
                 ++wbOutstanding;
                 auto execution =
@@ -1130,6 +1080,8 @@ InstructionQueue::scheduleReadyInsts()
                 } else {
                     // Add the FU onto the list of FU's to be freed next cycle.
                     fu_pool->freeUnitNextCycle(idx);
+                    if (chaosIQ)
+                        chaosIQ->isuNoteFUFree(issuing_inst, idx, fu_pool);
                 }
             }
 
@@ -1148,6 +1100,14 @@ InstructionQueue::scheduleReadyInsts()
             }
 
             issuing_inst->setIssued();
+            fpu_fi::trace_issue(issuing_inst.get());
+            iex::noteIssue(issuing_inst.get());
+            {
+                int disp_iq_idx = -1;
+                for (size_t k = 0; k < iqs.size(); k++)
+                    if (iqs[k] == iq) { disp_iq_idx = (int)k; break; }
+                DispFI::onIssue(issuing_inst.get(), disp_iq_idx, idx);
+            }
             ++total_issued;
 
 #if TRACING_ON
@@ -1161,6 +1121,11 @@ InstructionQueue::scheduleReadyInsts()
                 // Memory instructions can not be freed from the IQ until they
                 // complete.
                 issuing_inst->clearInIQ();
+                // W5.11 CHAOSIQ D54: record the issue-time IQ departure
+                // into the previous-occupant ring (the tag_stale_read
+                // "slot overwrite" pool; no-op in other modes).
+                if (chaosIQ)
+                    chaosIQ->noteIqDeparture(issuing_inst);
             } else {
                 memDepUnit[tid].issue(issuing_inst);
             }
@@ -1187,6 +1152,44 @@ InstructionQueue::scheduleReadyInsts()
     } else {
         DPRINTF(IQ, "Not able to schedule any instructions.\n");
     }
+}
+
+bool
+InstructionQueue::scoreboardReady(RegIndex flat) const
+{
+    return flat < regScoreboard.size() && regScoreboard[flat];
+}
+
+unsigned
+InstructionQueue::readyQueueSize(OpClass oc) const
+{
+    return (oc >= 0 && oc < Num_OpClasses) ? readyInsts[oc].size() : 0;
+}
+
+uint64_t
+InstructionQueue::readyTopSeq(OpClass oc) const
+{
+    if (oc < 0 || oc >= Num_OpClasses || readyInsts[oc].empty())
+        return 0;
+    return readyInsts[oc].top()->seqNum;
+}
+
+int
+InstructionQueue::memDepsFor(const DynInstPtr &inst) const
+{
+    return memDepUnit[inst->threadNumber].memDepsFor(inst);
+}
+
+void
+InstructionQueue::wakePendingSrc(const DynInstPtr &inst, int srcIdx)
+{
+    if (!inst || inst->isSquashed() || inst->isIssued())
+        return;
+    if (srcIdx < 0 || srcIdx >= (int)inst->numSrcRegs())
+        return;
+    if (!inst->readySrcIdx(srcIdx))
+        inst->markSrcRegReady(srcIdx);
+    addIfReady(inst);
 }
 
 void
@@ -1231,25 +1234,44 @@ InstructionQueue::commit(const InstSeqNum &inst, ThreadID tid)
     }
 }
 
+// §2.5 CHAOSIQ F6: out-of-line because InstructionQueue is incomplete in
+// the header at the point of the DelayedWakeEvent definition.
+o3::DelayedWakeEvent::DelayedWakeEvent(InstructionQueue *_iq,
+                                       const DynInstPtr &_inst)
+    : Event(Default_Pri, AutoDelete), iq(_iq), inst(_inst)
+{}
+void
+o3::DelayedWakeEvent::process() { iq->wakeDependents(inst); }
+
 int
 InstructionQueue::wakeDependents(const DynInstPtr &completed_inst)
 {
     int dependents = 0;
 
-    // S8-1b CHAOSIQ: deliver wakeups deferred by a previous call
-    // (wake_phase one-cycle delay approximation). The deferred entry is
-    // REMOVED from the dep graph here — leaving it queued would trip the
-    // drain-time "not empty" panic.
-    if (cpu->chaosIQ) {
-        for (auto &[deferred, reg_idx] : cpu->chaosIQ->takePendingWakeups()) {
-            if (!deferred->isSquashed()) {
-                dependGraph.remove(reg_idx, deferred);
-                deferred->markSrcRegReady();
-                addIfReady(deferred);
-            } else {
-                dependGraph.remove(reg_idx, deferred);
-            }
+    // §2.5 CHAOSIQ pre-wake hooks. nullptr / no-fire = zero regression.
+    //  - wake_omit (F6): DROP the broadcast (dependents stay not-ready).
+    //  - wake_phase (F6): SKIP now; re-issue after |phase_offset| cycles
+    //    via a DelayedWakeEvent (method3 phase collapse).
+    //  - src_ready_bitflip (F5): proceed with THIS wake normally, but also
+    //    wake ONE not-ready dependent from a different chain early — it
+    //    issues and reads a stale physreg (wrong-source wakeup, method3).
+    bool wrong_source = false;
+    if (chaosIQ) {
+        if (chaosIQ->shouldOmitWake(completed_inst->threadNumber,
+                                    completed_inst)) {
+            return 0;
         }
+        if (chaosIQ->shouldDelayWake(completed_inst->threadNumber,
+                                     completed_inst)) {
+            // IQ is not a ClockedObject; derive the period from the CPU the
+            // completed inst belongs to (BaseCPU::clockPeriod via Clocked).
+            int delay = chaosIQ->phaseOffset();
+            cpu->schedule(new DelayedWakeEvent(this, completed_inst),
+                          curTick() + delay * cpu->clockPeriod());
+            return 0;
+        }
+        wrong_source = chaosIQ->shouldWrongSourceWake(
+            completed_inst->threadNumber, completed_inst);
     }
 
     // The instruction queue here takes care of both floating and int ops
@@ -1317,43 +1339,79 @@ InstructionQueue::wakeDependents(const DynInstPtr &completed_inst)
 
         //Go through the dependency chain, marking the registers as
         //ready within the waiting instructions.
-        // S8-1b: a CHAOSIQ-requeued dependent keeps a chain entry alive —
-        // skip the drain assert/clearInst below for this register.
-        bool requeued = false;
         DynInstPtr dep_inst = dependGraph.pop(dest_reg->flatIndex());
+
+        // W5.10 CHAOSIQ D48/D49 (R49/R50, ready位·永不置位): the IQ
+        // occupancy for the D49 event gate (>80%, "约 51/64 项") —
+        // computed once per wake; zero cost when no injector is
+        // attached.
+        unsigned chaos_iq_used = 0, chaos_iq_cap = 0;
+        if (chaosIQ) {
+            chaos_iq_used = getCount(tid);
+            for (auto *q : iqs) chaos_iq_cap += q->numEntries();
+        }
 
         while (dep_inst) {
             DPRINTF(IQ, "Waking up a dependent instruction, [sn:%llu] "
                     "PC %s.\n", dep_inst->seqNum, dep_inst->pcState());
 
-            // S8-1b CHAOSIQ F6 hook: wake_omit (skip this wakeup) /
-            // wake_phase (defer to the next wakeDependents call).
-            // The skipped dependent is RE-QUEUED onto the dep graph
-            // (pop the NEXT entry first, then re-insert the skipped
-            // one — pop-then-push would return the same node forever).
-            if (cpu->chaosIQ) {
-                CHAOSIQ::HookAction act =
-                    cpu->chaosIQ->hookWakeDependents(dep_inst, dest_reg);
-                if (act != CHAOSIQ::HookAction::None) {
-                    DynInstPtr skipped = dep_inst;
-                    dep_inst = dependGraph.pop(dest_reg->flatIndex());
-                    dependGraph.insert(dest_reg->flatIndex(), skipped);
-                    if (act == CHAOSIQ::HookAction::Defer)
-                        cpu->chaosIQ->recordDeferred(
-                            skipped, dest_reg->flatIndex());
-                    requeued = true;
-                    ++dependents;
-                    continue;
-                }
+            // W5.11 CHAOSIQ D53: wrong-chain consumption evidence for the
+            // armed tag_stuck entry (no-op unless armed).
+            // W5.10 D48/D49: suppress this markSrcRegReady — the operand
+            // IS ready but the entry's ready bit never sets (the pop
+            // consumed the only wake: the entry is permanently
+            // never-ready).
+            bool chaos_suppress_mark = false;
+            bool isu_defer_release = false;
+            if (chaosIQ) {
+                chaosIQ->noteTagWake(dep_inst, dest_reg->flatIndex());
+                chaos_suppress_mark = chaosIQ->shouldSuppressReadyMark(
+                    dep_inst, dest_reg->flatIndex(),
+                    chaos_iq_used, chaos_iq_cap);
+                isu_defer_release = chaosIQ->isuMaybeDeferWake(
+                    dep_inst->threadNumber, dep_inst,
+                    dest_reg->flatIndex());
             }
 
             // Might want to give more information to the instruction
             // so that it knows which of its source registers is
             // ready.  However that would mean that the dependency
             // graph entries would need to hold the src_reg_idx.
-            dep_inst->markSrcRegReady();
+            if (!chaos_suppress_mark && !isu_defer_release)
+                dep_inst->markSrcRegReady();
 
-            addIfReady(dep_inst);
+            if (!chaos_suppress_mark && !isu_defer_release)
+                addIfReady(dep_inst);
+
+            // §2.5 F5 src_ready_bitflip (Phase 4.3): once this event (ONE
+            // dependent) is injected, additionally pop ONE not-ready
+            // dependent from a DIFFERENT reg's chain and mark it ready —
+            // it issues immediately and reads a stale physreg value
+            // (method3 wrong-source wakeup). Single-shot.
+            if (wrong_source) {
+                wrong_source = false;
+                // probe space = the scoreboard size (same indexing as the
+                // dependency graph's flat index domain)
+                const RegIndex n_regs = (RegIndex)regScoreboard.size();
+                for (int probe = 0; probe < 64 && n_regs > 0; probe++) {
+                    RegIndex fi = (RegIndex)(random() % n_regs);
+                    if (dependGraph.empty(fi)) continue;
+                    DynInstPtr victim = dependGraph.pop(fi);
+                    // eligible = still has unready sources (a fully-ready
+                    // inst would issue anyway; squashed ones are dead)
+                    if (victim && !victim->isSquashed() &&
+                        victim->readyRegs < victim->numSrcRegs()) {
+                        victim->markSrcRegReady();
+                        addIfReady(victim);
+                        DPRINTF(IQ, "CHAOSIQ F5: wrong-source early wake "
+                                "[sn:%llu] from chain %u\n",
+                                victim->seqNum, (unsigned)fi);
+                        break;
+                    }
+                    // not eligible — put it back (LIFO chain per reg)
+                    if (victim) dependGraph.insert(fi, victim);
+                }
+            }
 
             dep_inst = dependGraph.pop(dest_reg->flatIndex());
 
@@ -1362,12 +1420,8 @@ InstructionQueue::wakeDependents(const DynInstPtr &completed_inst)
 
         // Reset the head node now that all of its dependents have
         // been woken up.
-        // S8-1b: skip when a dependent was requeued (its entry must
-        // survive for the next producer completion to re-pop).
-        if (!requeued) {
-            assert(dependGraph.empty(dest_reg->flatIndex()));
-            dependGraph.clearInst(dest_reg->flatIndex());
-        }
+        assert(dependGraph.empty(dest_reg->flatIndex()));
+        dependGraph.clearInst(dest_reg->flatIndex());
 
         // Mark the scoreboard as having that register ready.
         regScoreboard[dest_reg->flatIndex()] = true;
@@ -1505,7 +1559,23 @@ InstructionQueue::squash(ThreadID tid)
     // time buffer.
     squashedSeqNum[tid] = fromCommit->commitInfo[tid].doneSeqNum;
 
+    if (chaosIQ)
+        chaosIQ->isuSquash(tid, squashedSeqNum[tid]);
+
+    // ROB-M005 (round-3): passive record of the IQ's own squash cutoff and
+    // per-victim evictions. Read-only — does not alter the queue or the
+    // instructions.
+    if (cpu->chaosROBFault) {
+        cpu->chaosROBFault->observeM005Squash("iq", tid, squashedSeqNum[tid],
+                                              "begin", nullptr);
+    }
+
     doSquash(tid);
+
+    if (cpu->chaosROBFault) {
+        cpu->chaosROBFault->observeM005Squash("iq", tid, squashedSeqNum[tid],
+                                              "end", nullptr);
+    }
 
     // Also tell the memory dependence unit to squash.
     memDepUnit[tid].squash(squashedSeqNum[tid], tid);
@@ -1549,6 +1619,7 @@ InstructionQueue::doSquash(ThreadID tid)
 
             DPRINTF(IQ, "[tid:%i] Instruction [sn:%llu] PC %s squashed.\n",
                     tid, squashed_inst->seqNum, squashed_inst->pcState());
+            DispFI::onSquash(squashed_inst.get(), "IQ doSquash");
 
             bool is_acq_rel = squashed_inst->isFullMemBarrier() &&
                          (squashed_inst->isLoad() ||
@@ -1614,6 +1685,13 @@ InstructionQueue::doSquash(ThreadID tid)
 
             // Might want to also clear out the head of the dependency graph.
 
+            // ROB-M005 (round-3): passive per-victim record (read-only).
+            if (cpu->chaosROBFault) {
+                cpu->chaosROBFault->observeM005Squash(
+                    "iq", tid, squashedSeqNum[tid], "inst",
+                    squashed_inst.get());
+            }
+
             // Mark it as squashed within the IQ.
             squashed_inst->setSquashedInIQ();
 
@@ -1668,6 +1746,11 @@ InstructionQueue::addToDependents(const DynInstPtr &new_inst)
          src_reg_idx++)
     {
         // Only add it to the dependency graph if it's not ready.
+        if (chaosIQ && new_inst->readySrcIdx(src_reg_idx)) {
+            PhysRegIdPtr s = new_inst->renamedSrcIdx(src_reg_idx);
+            chaosIQ->isuNoteDependency(new_inst, src_reg_idx, true,
+                s && regScoreboard[s->flatIndex()]);
+        }
         if (!new_inst->readySrcIdx(src_reg_idx)) {
             PhysRegIdPtr src_reg = new_inst->renamedSrcIdx(src_reg_idx);
 
@@ -1678,6 +1761,9 @@ InstructionQueue::addToDependents(const DynInstPtr &new_inst)
             if (src_reg->isAlwaysReady()) {
                 continue;
             } else if (!regScoreboard[src_reg->flatIndex()]) {
+                if (chaosIQ)
+                    chaosIQ->isuNoteDependency(new_inst, src_reg_idx,
+                                               false, false);
                 DPRINTF(IQ, "Instruction PC %s has src reg %i (%s) that "
                         "is being added to the dependency chain.\n",
                         new_inst->pcState(), src_reg->index(),
@@ -1693,6 +1779,10 @@ InstructionQueue::addToDependents(const DynInstPtr &new_inst)
                         "became ready before it reached the IQ.\n",
                         new_inst->pcState(), src_reg->index(),
                         src_reg->className());
+                if (chaosIQ)
+                    chaosIQ->isuNoteDependency(new_inst, src_reg_idx,
+                                               true, true);
+                RFWB::onIQRepair(new_inst.get(), src_reg);
                 // Mark a register ready within the instruction.
                 new_inst->markSrcRegReady(src_reg_idx);
             }
@@ -1902,6 +1992,37 @@ InstructionQueue::dumpInsts()
         inst_list_it++;
         ++num;
     }
+}
+
+// [LSU][STRICT-E2E] Read-only RP01 observability: is the target load in the
+// IQ / ready heap / MemDepUnit replay list right now?  No mutation.
+bool
+InstructionQueue::chaosInIQ(ThreadID tid, InstSeqNum seq) const
+{
+    for (const auto &inst : instList[tid])
+        if (inst && inst->seqNum == seq)
+            return true;
+    return false;
+}
+
+bool
+InstructionQueue::chaosInReadyList(ThreadID tid, InstSeqNum seq) const
+{
+    for (int i = 0; i < Num_OpClasses; ++i) {
+        auto copy = readyInsts[i];
+        while (!copy.empty()) {
+            if (copy.top() && copy.top()->seqNum == seq)
+                return true;
+            copy.pop();
+        }
+    }
+    return false;
+}
+
+bool
+InstructionQueue::chaosInReplayList(ThreadID tid, InstSeqNum seq) const
+{
+    return memDepUnit[tid].chaosInReplay(seq);
 }
 
 } // namespace o3

@@ -1,0 +1,10 @@
+# -*- mode:python -*-
+# CHAOSROBFault — ROB/Commit unit formal fault-injection experiment
+# (ROB-M001..M005). Discovered by the src/SConscript os.walk pass.
+
+Import('*')
+
+SimObject('CHAOSROBFault.py', sim_objects=['CHAOSROBFault'], enums=[])
+Source('CHAOSROBFault.cc')
+
+DebugFlag('CHAOSROBFault')

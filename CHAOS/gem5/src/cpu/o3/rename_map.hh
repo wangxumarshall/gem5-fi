@@ -54,9 +54,17 @@
 #include "cpu/o3/free_list.hh"
 #include "cpu/o3/regfile.hh"
 #include "cpu/reg_class.hh"
+// §2.2 CHAOSRenameMap: included so UnifiedRenameMap::setEntry's inline hook
+// can call chaosRenameMap->maybeCorrupt(). Non-circular: CHAOSRenameMap.hh
+// only forward-declares o3::UnifiedRenameMap (does NOT include rename_map.hh).
+#include "cpu/o3/CHAOSRenameMap/CHAOSRenameMap.hh"
 
 namespace gem5
 {
+
+// §2.2 CHAOSRenameMap forward decl (raw pointer member below; full def
+// included only in rename_map.cc to avoid a circular include).
+class CHAOSRenameMap;
 
 namespace o3
 {
@@ -178,7 +186,31 @@ class UnifiedRenameMap
      */
     PhysRegFile *regFile;
 
+    // §2.2 CHAOSRenameMap: raw pointer to the rename-map fault injector.
+    // Set by the injector's startup() (dynamic_cast<O3CPU*> +
+    // frontRenameMap()[tid].chaosRenameMap = this). nullptr = no injection
+    // (zero regression). Forward-declared above; full def in rename_map.cc.
+    CHAOSRenameMap *chaosRenameMap = nullptr;
+
   public:
+    /** §2.2 CHAOSRenameMap accessor (injector sets it at startup). */
+    void setChaosRenameMap(CHAOSRenameMap *p) { chaosRenameMap = p; }
+    /** §2.3 spec_leak: Rename::doSquash reaches the injector through the
+     *  map it already holds. nullptr = no injector (zero regression). */
+    CHAOSRenameMap *getChaosRenameMap() const { return chaosRenameMap; }
+
+  private:
+
+  public:
+
+    /* gem5-fi W2.4 */ /** Minimal read accessor to the class-specific table
+     * (renameMaps itself is private; SimpleRenameMap exposes public
+     * iterators, but there was no way to REACH the right SimpleRenameMap
+     * from a UnifiedRenameMap). Added for the READ-ONLY CHAOSMicroSnap RAT
+     * snapshot (W2.4 L1 shadow compare); no existing caller is affected. */
+    SimpleRenameMap &map(RegClassType c) { return renameMaps[c]; }
+    /* gem5-fi W2.4 */ const SimpleRenameMap &map(RegClassType c) const
+    { return renameMaps[c]; }
 
     typedef SimpleRenameMap::RenameInfo RenameInfo;
 
@@ -218,7 +250,29 @@ class UnifiedRenameMap
             return RenameInfo(phys_reg, phys_reg);
         }
 
-        return renameMaps[arch_reg.classValue()].rename(arch_reg);
+        // W4.3 D15 CHAOSRenameMap f5_rat_stuck: the NORMAL rename write
+        // (SimpleRenameMap::rename, rename_map.cc — "map[idx] = renamed_reg")
+        // writes the entry DIRECTLY and never goes through
+        // UnifiedRenameMap::setEntry, so the setEntry pre-store hook cannot
+        // mask it. This post-write hook lets the injector re-mask the stored
+        // entry (write-path stuck mask): on a true return the caller
+        // re-stores the (masked) entry_phys via the RAW
+        // SimpleRenameMap::setEntry — no recursion into the setEntry hook.
+        // info.first != info.second = a real map write happened (the pinned
+        // and invalid-class paths store nothing, so the hook is skipped and
+        // the masked-entry invariant is preserved by idempotence). nullptr
+        // injector / other modes = hook returns false, zero regression.
+        RenameInfo info = renameMaps[arch_reg.classValue()].rename(arch_reg);
+        if (chaosRenameMap && info.first != info.second) {
+            PhysRegIdPtr entry_phys = info.first;
+            if (chaosRenameMap->maybeFaultRename(/*tid=*/0, arch_reg,
+                                                 /*prev_phys=*/info.second,
+                                                 entry_phys)) {
+                renameMaps[arch_reg.classValue()].setEntry(arch_reg,
+                                                           entry_phys);
+            }
+        }
+        return info;
     }
 
     /**
@@ -261,6 +315,16 @@ class UnifiedRenameMap
             // which should always be setting it to what it already is.
             assert(phys_reg == lookup(arch_reg));
             return;
+        }
+
+        // §2.2 CHAOSRenameMap: post-write hook. The injector may RE-MAP
+        // the entry (mutate phys_reg by ref BEFORE the real setEntry stores
+        // it): map_bitflip (1-bit remap to another legal physReg), f5_substitute
+        // (point at a currently-allocated physReg), f4_field_stuck (pin wrong).
+        // nullptr = no injection (zero regression). The injector validates the
+        // substitute target is a legal+allocated physReg (no UB).
+        if (chaosRenameMap) {
+            chaosRenameMap->maybeCorrupt(/*tid=*/0, arch_reg, phys_reg);
         }
 
         return renameMaps[arch_reg.classValue()].setEntry(arch_reg, phys_reg);

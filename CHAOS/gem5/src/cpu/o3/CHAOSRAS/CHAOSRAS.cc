@@ -1,148 +1,104 @@
 #include "cpu/o3/CHAOSRAS/CHAOSRAS.hh"
-#include "params/CHAOSRAS.hh"
-#include "cpu/o3/cpu.hh"
-#include "cpu/o3/rob.hh"
-#include "cpu/o3/dyn_inst.hh"
-#include "base/trace.hh"
-#include "debug/CHAOSRAS.hh"
 
-#include <iostream>
-#include <fstream>
+#include "cpu/o3/cpu.hh"          // o3::CPU
+#include "cpu/o3/dyn_inst.hh"     // DynInst, getFault
+#include "debug/CHAOSRAS.hh"
+#include "params/CHAOSRAS.hh"
 
 namespace gem5
 {
 
     CHAOSRAS::CHAOSRAS(const CHAOSRASParams &p)
         : SimObject(p),
-          cpu(dynamic_cast<o3::CPU *>(p.cpu)),
+          cpu(p.cpu),
           probability(p.probability),
-          first_clock(Cycles(p.firstClock)),
-          last_clock(Cycles(p.lastClock)),
+          first_clock(p.firstClock),
+          last_clock(p.lastClock),
           max_faults(p.maxFaults),
-          faults_injected_count(0),
           rng_seed(p.rngSeed),
-          write_log(p.writeLog),
-          semantic_role(p.semanticRole),
-          rng([this]() {
-              std::random_device local_rd;
-              return rng_seed != 0 ? std::mt19937(rng_seed) : std::mt19937(local_rd());
-          }()),
-          inter_fault_cycles_dist(probability),
-          log_stream(nullptr),
-          attackEvent([this] { this->attackCheck(); }, name()),
-          stats(nullptr)
+          write_log(p.writeLog)
     {
-        if (!cpu) throw std::runtime_error(
-            "CHAOSRAS: cpu is not an O3CPU. O3-only (needs robAccess).");
         if (probability > 0.0f) {
             log_stream = simout.create("ras_injections.log", false, true);
             if (!log_stream || !log_stream->stream())
                 panic("CHAOSRAS: Could not open log file");
-            stats = std::make_unique<CHAOSRASStats>(this);
+            rng.seed(rng_seed != 0 ? rng_seed : rd());
+        // Sampling-bias fix (findings.md Phase 2.2/3.0): skip a
+        // geometric(p=0.1) number of eligible events before the first
+        // injection so maxFaults=1 lands on a seed-dependent event.
+        std::geometric_distribution<uint64_t> skip_dist(0.1);
+        events_to_skip = skip_dist(rng);
         }
     }
 
-    void
-    CHAOSRAS::startup()
-    {
-        if (!probability) return;
-        scheduleAttackEvent(first_clock + Cycles(inter_fault_cycles_dist(rng)));
-    }
     CHAOSRAS::~CHAOSRAS() {}
 
-    void
-    CHAOSRAS::scheduleAttackEvent(Cycles delay)
-    {
-        if (!attackEvent.scheduled())
-            schedule(attackEvent, cpu->clockEdge(delay));
+    bool
+    CHAOSRAS::inWindow() {
+        // Frequency-correct: use the CPU's actual clock period for the
+        // cycles->ticks conversion (C0 2GHz=500t/cyc, C2-KP 2.6GHz~385t/cyc).
+        // The old *1000 assumed 1GHz and never opened the window on C2.
+        if (!cpu) return false;
+        auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
+        if (!o3cpu) return false;
+        Tick now = curTick();
+        Tick period = o3cpu->clockPeriod();
+        Tick f = first_clock * period;
+        if (now < f) return false;
+        if (last_clock != 0 && now > last_clock * period) return false;
+        return true;
     }
 
-    void
-    CHAOSRAS::attackCheck()
+    bool
+    CHAOSRAS::maybeCorrupt(ThreadID tid, o3::DynInst *head_inst)
     {
-        if (!probability) return;
-        uint64_t before = faults_injected_count;
-        for (ThreadID tid = 0; tid < cpu->numThreads; ++tid) {
-            gem5::ThreadContext *tc = cpu->getContext(tid);
-            if (!tc || tc->status() == ThreadContext::Halted) continue;
-            processFault(tid);
-        }
-        if (max_faults == 0 || faults_injected_count < max_faults) {
-            // min +1-cycle backoff on no-op polls (same fix as CHAOSFPU/
-            // CHAOSRenameMap: geometric(1.0)=0-interval polls otherwise).
-            unsigned next = inter_fault_cycles_dist(rng);
-            if (faults_injected_count == before)
-                next = std::max(next, (unsigned)1);
-            Cycles nc = cpu->curCycle() + Cycles(next);
-            if (last_clock == Cycles(0) || nc <= last_clock)
-                scheduleAttackEvent(Cycles(next));
-        }
-    }
+        if (!cpu || probability <= 0.0f) return false;
+        if (max_faults != 0 && faults_injected_count >= max_faults) return false;
+        if (!inWindow()) return false;
+        if (!head_inst) return false;
 
-    void
-    CHAOSRAS::processFault(ThreadID tid)
-    {
-        if (max_faults != 0 && faults_injected_count >= max_faults) return;
-        const o3::DynInstPtr &head = cpu->robAccess().readHeadInst(tid);
-        if (!head) { stats->numSkippedNoFault++; return; }
+        // Only inject if the head has a pending fault (exc_suppress = clear it).
+        Fault &fref = head_inst->getFault();
+        if (fref == NoFault) return false;  // no fault to suppress
 
-        // Only a FAULTING head is eligible: the RAS-escape mechanism
-        // suppresses the error REPORT of an actual error. A clean head has
-        // nothing to suppress (honest skip).
-        if (head->getFault() == NoFault) {
-            stats->numSkippedNoFault++;
-            return;
+        // Sampling-bias fix (findings.md Phase 3.0): skip the first N
+        // eligible events (N ~ geometric(0.1) from the seed) so the
+        // single fault lands on a seed-dependent event.
+        if (events_to_skip > 0) {
+            --events_to_skip;
+            return false;
         }
-        // SE syscalls present as "Supervisor Call" faults at the commit
-        // head BEFORE any program-level fault; suppressing one breaks the
-        // syscall path itself (observed: every seed hit SVC first, the
-        // workload then core-dumped on the BROKEN syscall, not the target
-        // DABT). Real RAS ERR* records concern hardware error reports
-        // (data/instruction aborts, SError) — not the syscall mechanism.
-        const std::string fname = head->getFault()->name();
-        if (fname == "Supervisor Call" || fname == "System Call") {
-            stats->numSkippedNoFault++;
-            return;
-        }
-        // Time window.
-        Cycles cur = cpu->curCycle();
-        if (cur < first_clock) return;
-        if (last_clock != Cycles(0) && cur > last_clock) return;
 
-        // Probability gate (per-eligible-head Bernoulli).
-        std::uniform_real_distribution<float> d(0.0f, 1.0f);
-        if (d(rng) >= probability) return;
 
-        // SUPPRESS: clear the fault (the ERR* record is never written —
-        // the DUE becomes an unreported SDC) and log the record miss.
-        uint64_t seq = head->seqNum;
-        Fault &fref = head->getFault();
+        std::uniform_real_distribution<float> pd(0.0f, 1.0f);
+        if (pd(rng) > probability) return false;
+
+        // §2.18 exc_suppress: clear the fault -> the DUE/SError is silently
+        // swallowed at commit (no trap, no RAS record). Quantifies the
+        // 'DUE-to-SDC conversion at commit' (§2.18's exc_suppress mode).
+        Fault old = fref;
         fref = NoFault;
-        stats->numFaultsInjected++;
-        stats->numRasRecordMisses++;
-        ++faults_injected_count;
+        faults_injected_count++;
         if (write_log) {
-            *(log_stream->stream())
-                << "Cycle: " << cur
-                << ", CPU: " << cpu->name()
-                << ", Thread: " << tid
-                << ", Site: commit_head_ras_record"
-                << ", Mode: ras_escape (ERR* record suppressed)"
-                << ", Seq: " << seq
-                << ", SuppressedFault: " << fname
-                << (!semantic_role.empty()
-                    ? ", SemanticRole: " + semantic_role : "")
+            *(log_stream->stream()) << "Tick: " << curTick()
+                << ", Site: commit_commitHead, mode=exc_suppress, tid=" << (int)tid
+                << ", head_sn=" << head_inst->seqNum
+                << ", cleared_fault=" << (old ? "yes" : "none")
+                << ", faults_injected: " << faults_injected_count
                 << std::endl;
         }
+        return true;
     }
 
-    CHAOSRAS::CHAOSRASStats::CHAOSRASStats(statistics::Group *parent)
-        : statistics::Group(parent),
-          ADD_STAT(numFaultsInjected, statistics::units::Count::get(),
-                   "Total RAS-record suppressions applied"),
-          ADD_STAT(numRasRecordMisses, statistics::units::Count::get(),
-                   "DUE events that became unreported (RAS record misses)"),
-          ADD_STAT(numSkippedNoFault, statistics::units::Count::get(),
-                   "Polls skipped (ROB empty / head not faulting)")
-    {}
+    void
+    CHAOSRAS::startup() {
+        SimObject::startup();
+        auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
+        if (!o3cpu) {
+            warn("CHAOSRAS: cpu is not an O3CPU; injector disabled.\n");
+            return;
+        }
+        o3cpu->o3Commit().setChaosRAS(this);
+    }
+
 } // namespace gem5

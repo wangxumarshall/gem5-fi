@@ -39,14 +39,20 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include "cpu/o3/FPUInjector.hh"
 #include "cpu/o3/rename.hh"
+#include "cpu/o3/disp_fi.hh"
 
 #include <list>
 
+#include "cpu/o3/CHAOSIDU/CHAOSIDUFI.hh"  // IDU M002/M004 hooks
 #include "cpu/o3/cpu.hh"
+#include "cpu/o3/CHAOSDecode/CHAOSDecode.hh"  // §2.14 full def for maybeCorrupt
+#include "cpu/o3/CHAOSRenameMap/CHAOSRenameMap.hh"  // V2.0 R03-c maybeSwapSrcTags
+#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-2 observer (observeSquashCutoff)
 #include "cpu/o3/dyn_inst.hh"
 #include "cpu/o3/limits.hh"
-#include "cpu/o3/CHAOSROB/CHAOSROB.hh"  // S6-4 spec_leak: maybeDelayFree
+#include "cpu/o3/rnu_fi.hh"
 #include "cpu/reg_class.hh"
 #include "debug/Activity.hh"
 #include "debug/Rename.hh"
@@ -689,6 +695,7 @@ Rename::renameInsts(ThreadID tid)
             DPRINTF(Rename,
                     "Blocking due to "
                     " lack of free physical registers to rename to.\n");
+            RNUI::onCanRenameBlock(this, inst, tid);
             blockThisCycle = true;
             insts_to_rename.push_front(inst);
             ++stats.fullRegistersEvents;
@@ -728,6 +735,10 @@ Rename::renameInsts(ThreadID tid)
 
             serializeInst[tid] = inst;
 
+            // CHAOS IDU (M004): record SerializeStall entry.
+            if (cpu->chaosIDU)
+                cpu->chaosIDU->noteRenameSerialize(inst.get(), true);
+
             blockThisCycle = true;
 
             break;
@@ -742,9 +753,29 @@ Rename::renameInsts(ThreadID tid)
             serializeAfter(insts_to_rename, tid);
         }
 
+        RNUI::onBeforeSrcRename(this, inst, inst->threadNumber);
         renameSrcRegs(inst, inst->threadNumber);
+        RNUI::onAfterSrcRename(this, inst, inst->threadNumber);
+        DispFI::onSrcRename(inst.get(), inst->threadNumber);
+
+        // V2.0 R03-c (ooo 03-design-matrix R13, src0/src1互换): after
+        // this instruction's source physical tags are renamed (the
+        // per-DynInst _srcIdx), give the rename injector a chance to
+        // swap the two int source tags — a per-instruction operand-
+        // mapping fault; the RAT entries themselves are untouched. The
+        // injector's own gates (mode/window/budget/class/distinct tags)
+        // decide; null injector = zero cost, zero regression.
+        if (renameMap[inst->threadNumber]->getChaosRenameMap())
+            renameMap[inst->threadNumber]->getChaosRenameMap()
+                ->maybeSwapSrcTags(inst);
 
         renameDestRegs(inst, inst->threadNumber);
+        RNUI::onAfterDestRename(this, inst, inst->threadNumber);
+        DispFI::onDestRename(inst.get(), inst->threadNumber);
+
+        // CHAOS IDU: target RAT evidence and consumer edges.
+        if (cpu->chaosIDU)
+            cpu->chaosIDU->noteRename(inst.get());
 
         if (inst->isAtomic() || inst->isStore()) {
             storesInProgress[tid]++;
@@ -756,6 +787,7 @@ Rename::renameInsts(ThreadID tid)
         // Notify potential listeners that source and destination registers for
         // this instruction have been renamed.
         ppRename->notify(inst);
+        fpu_fi::trace_rename(inst.get());
 
         inst->renameEndTick = curTick() - inst->fetchTick;
 
@@ -770,6 +802,7 @@ Rename::renameInsts(ThreadID tid)
         --insts_available;
     }
 
+    RNUI::onEndRenameBatch(this, tid);
     instsInProgress[tid] += renamed_insts;
     stats.renamedInsts += renamed_insts;
 
@@ -936,6 +969,10 @@ Rename::doSquash(const InstSeqNum &squashed_seq_num, ThreadID tid)
 {
     auto hb_it = historyBuffer[tid].begin();
 
+    // W4 final D23/D24: fetch the injector once (may be nullptr — the
+    // consumption-watch notification below is then skipped entirely).
+    auto *chaos_rm = renameMap[tid]->getChaosRenameMap();
+
     // After a syscall squashes everything, the history buffer may be empty
     // but the ROB may still be squashing instructions.
     // Go through the most recent instructions, undoing the mappings
@@ -949,6 +986,18 @@ Rename::doSquash(const InstSeqNum &squashed_seq_num, ThreadID tid)
                 tid, hb_it->instSeqNum, hb_it->archReg.index(),
                 hb_it->newPhysReg->index(), hb_it->prevPhysReg->index());
 
+        // W4 final D23/D24 CHAOSRenameMap consumption watch: read-only
+        // notification — logs the end of the dormancy window when the entry
+        // being squash-consumed is the corrupted checkpoint (the restore
+        // below then setEntry's / queue-frees the WRONG phys).
+        if (chaos_rm) {
+            chaos_rm->notifyHistoryConsumed(tid, hb_it->instSeqNum,
+                                            hb_it->archReg,
+                                            hb_it->newPhysReg,
+                                            hb_it->prevPhysReg,
+                                            "rename_doSquash");
+        }
+
         // Undo the rename mapping only if it was really a change.
         // Special regs that are not really renamed (like misc regs
         // and the zero reg) can be recognized because the new mapping
@@ -956,19 +1005,27 @@ Rename::doSquash(const InstSeqNum &squashed_seq_num, ThreadID tid)
         // waste of time to update the rename table, we definitely
         // don't want to put these on the free list.
         if (hb_it->newPhysReg != hb_it->prevPhysReg) {
-            // Tell the rename map to set the architected register to the
-            // previous physical register that it was renamed to.
-            renameMap[tid]->setEntry(hb_it->archReg, hb_it->prevPhysReg);
+            // §2.3 spec_leak (Phase 4.1): the injector may SUPPRESS this one
+            // rollback — the wrong-path µop's dest stays mapped (its value
+            // leaks into the correct path). Skip BOTH the setEntry restore
+            // and the freeingInProgress push (the leaked physReg stays owned
+            // by the arch reg until its next committer frees it — resource
+            // accounting stays consistent). nullptr / non-spec_leak mode =
+            // zero regression.
+            bool suppress = false;
+            auto *chaos_rm = renameMap[tid]->getChaosRenameMap();
+            if (chaos_rm) {
+                suppress = chaos_rm->maybeSuppressRollback(
+                    tid, hb_it->archReg, hb_it->newPhysReg, hb_it->prevPhysReg);
+            }
+            const bool rnui_suppress = RNUI::onSquashHistoryEntry(this, tid,
+                hb_it->instSeqNum, hb_it->archReg, hb_it->newPhysReg,
+                hb_it->prevPhysReg, false, 0, 0);
+            if (!suppress && !rnui_suppress) {
+                // Tell the rename map to set the architected register to the
+                // previous physical register that it was renamed to.
+                renameMap[tid]->setEntry(hb_it->archReg, hb_it->prevPhysReg);
 
-            // CHAOSROB spec_leak (S6-4): optionally SKIP the freelist
-            // return — the wrong-path dest physReg is neither referenced
-            // by the RAT nor returned to the free list, leaking the
-            // speculative write (method1's state-leak 4x signature).
-            if (chaosRob && chaosRob->maybeDelayFree(hb_it->newPhysReg)) {
-                DPRINTF(Rename, "[tid:%i] spec_leak: skipped freelist return "
-                        "of phys reg %d (wrong-path write retained).\n",
-                        tid, hb_it->newPhysReg->index());
-            } else {
                 // The phys regs can still be owned by squashing but
                 // executing instructions in IEW at this moment. To avoid
                 // ownership hazard in SMT CPU, we delay the freelist update
@@ -1005,6 +1062,10 @@ Rename::removeFromHistory(InstSeqNum inst_seq_num, ThreadID tid)
             "history buffer %u (size=%i), until [sn:%llu].\n",
             tid, tid, historyBuffer[tid].size(), inst_seq_num);
 
+    // W4 final D23/D24: fetch the injector once (may be nullptr — the
+    // consumption-watch notification below is then skipped entirely).
+    auto *chaos_rm = renameMap[tid]->getChaosRenameMap();
+
     auto hb_it = historyBuffer[tid].end();
 
     --hb_it;
@@ -1034,11 +1095,26 @@ Rename::removeFromHistory(InstSeqNum inst_seq_num, ThreadID tid)
                 hb_it->prevPhysReg->className(),
                 hb_it->instSeqNum);
 
+        // W4 final D23/D24 CHAOSRenameMap consumption watch: read-only
+        // notification — the release below may addReg the WRONG phys when
+        // the committed entry is the corrupted checkpoint.
+        if (chaos_rm) {
+            chaos_rm->notifyHistoryConsumed(tid, hb_it->instSeqNum,
+                                            hb_it->archReg,
+                                            hb_it->newPhysReg,
+                                            hb_it->prevPhysReg,
+                                            "rename_removeFromHistory");
+        }
+
         // Don't free special phys regs like misc and zero regs, which
         // can be recognized because the new mapping is the same as
         // the old one.
         if (hb_it->newPhysReg != hb_it->prevPhysReg) {
-            freeList->addReg(hb_it->prevPhysReg);
+            if (!RNUI::maybeDeferRelease(this, tid, hb_it->instSeqNum,
+                                         hb_it->archReg,
+                                         hb_it->prevPhysReg)) {
+                freeList->addReg(hb_it->prevPhysReg);
+            }
         }
         if (hb_it->prevPhysReg->classValue()== FloatRegClass) {
            ++stats.fpReturned;
@@ -1107,7 +1183,9 @@ Rename::renameSrcRegs(const DynInstPtr &inst, ThreadID tid)
         inst->renameSrcReg(src_idx, renamed_reg);
 
         // See if the register is ready or not.
-        if (scoreboard->getReg(renamed_reg)) {
+        bool globalReady = scoreboard->getReg(renamed_reg);
+        RFWB::onRenameSrc(inst.get(), src_idx, renamed_reg, globalReady);
+        if (globalReady) {
             DPRINTF(Rename,
                     "[tid:%i] "
                     "Register %d (flat: %d) (%s) is ready.\n",
@@ -1121,6 +1199,15 @@ Rename::renameSrcRegs(const DynInstPtr &inst, ThreadID tid)
                     "Register %d (flat: %d) (%s) is not ready.\n",
                     tid, renamed_reg->index(), renamed_reg->flatIndex(),
                     renamed_reg->className());
+        }
+
+        // ROB-M005 (round-4): passive consumer-rename observation (read-only).
+        // Records the child `mov x20,x21` reading X21's source phys reg + the
+        // global-ready state at rename time (for WB-before-Rename + same-phys
+        // correlation with observeM005Writeback).
+        if (cpu->chaosROBFault) {
+            cpu->chaosROBFault->observeM005Rename(tid, inst.get(), flat_reg,
+                                                  renamed_reg, globalReady);
         }
 
         ++stats.lookups;
@@ -1147,6 +1234,24 @@ Rename::renameDestRegs(const DynInstPtr &inst, ThreadID tid)
 
         inst->flattenedDestIdx(dest_idx, flat_dest_regid);
 
+        // ROB-M002 (round-5): passive dest-allocation observation (read-only).
+        if (cpu->chaosROBFault) {
+            cpu->chaosROBFault->observeM002Rename(
+                tid, inst.get(), flat_dest_regid, rename_result.first,
+                rename_result.second);
+        }
+
+        // §2.14 CHAOSDecode: dest_reg_sub F5 — mutate the per-inst
+        // flat_dest_regid's index to another legal 0-30 reg (safe: the
+        // _flatDestIdx array is per-DynInst, not shared staticInst). The
+        // commit path reads flattenedDestIdx (commit.cc:1264) -> wrong arch
+        // reg gets the result. nullptr = no injection (zero regression).
+        if (cpu->chaosDecode) {
+            cpu->chaosDecode->maybeCorrupt(dest_idx, flat_dest_regid, inst.get());
+            // re-apply if mutated:
+            inst->flattenedDestIdx(dest_idx, flat_dest_regid);
+        }
+
         scoreboard->unsetReg(rename_result.first);
 
         DPRINTF(Rename,
@@ -1157,9 +1262,23 @@ Rename::renameDestRegs(const DynInstPtr &inst, ThreadID tid)
                 rename_result.first->flatIndex());
 
         // Record the rename information so that a history can be kept.
+        // W4 final D23/D24 CHAOSRenameMap hb_bitflip(_2): the injector may
+        // flip bit(s) of the CHECKPOINT copy's newPhysReg/prevPhysReg field
+        // at creation — the instruction itself keeps its TRUE dest (fed
+        // below from the untouched rename_result), so the corruption stays
+        // dormant in the historyBuffer until doSquash/removeFromHistory
+        // consumes the entry. nullptr / other modes = zero regression.
+        PhysRegIdPtr hb_new_phys = rename_result.first;
+        PhysRegIdPtr hb_prev_phys = rename_result.second;
+        auto *chaos_rm = map->getChaosRenameMap();
+        if (chaos_rm) {
+            chaos_rm->maybeCorruptHistory(tid, inst->seqNum,
+                                          flat_dest_regid,
+                                          hb_new_phys, hb_prev_phys);
+        }
         RenameHistory hb_entry(inst->seqNum, flat_dest_regid,
-                               rename_result.first,
-                               rename_result.second);
+                               hb_new_phys,
+                               hb_prev_phys);
 
         historyBuffer[tid].push_front(hb_entry);
 
@@ -1371,7 +1490,39 @@ Rename::checkSignalsAndUpdate(ThreadID tid)
         DPRINTF(Rename, "[tid:%i] Squashing instructions due to squash from "
                 "commit.\n", tid);
 
-        squash(fromCommit->commitInfo[tid].doneSeqNum, tid);
+        // ROB-M005 (round-2 observer): read-only record of the Rename squash
+        // cutoff (doneSeqNum) consumed from the commit broadcast.
+        if (cpu->chaosROBFault) {
+            cpu->chaosROBFault->observeSquashCutoff(
+                "rename", tid, fromCommit->commitInfo[tid].doneSeqNum);
+        }
+
+        // W4 final D14 CHAOSRenameMap swap_mispred_event: arm the
+        // misprediction-restore context around squash() (which runs
+        // doSquash — and therefore every restore setEntry — to completion
+        // before returning). commitInfo.mispredictInst is non-NULL only for
+        // branch-misprediction squashes (commit.cc:840; traps / order
+        // violations / squashAfter leave it NULL), so the injector can gate
+        // its swap on "this restore window was caused by a misprediction".
+        auto *chaos_rm = renameMap[tid]->getChaosRenameMap();
+        const bool rnui_mp = static_cast<bool>(
+            fromCommit->commitInfo[tid].mispredictInst);
+        const InstSeqNum rnui_bsn = fromCommit->commitInfo[tid].mispredictInst ?
+            fromCommit->commitInfo[tid].mispredictInst->seqNum : 0;
+        const Addr rnui_bpc = fromCommit->commitInfo[tid].mispredictInst ?
+            fromCommit->commitInfo[tid].mispredictInst->pcState()
+                .instAddr() : 0;
+        RNUI::noteSquashSignal(rnui_mp, tid,
+            fromCommit->commitInfo[tid].doneSeqNum, rnui_bsn, rnui_bpc);
+        if (chaos_rm) {
+            chaos_rm->notifySquashSignal(rnui_mp, tid,
+                fromCommit->commitInfo[tid].doneSeqNum);
+            squash(fromCommit->commitInfo[tid].doneSeqNum, tid);
+            chaos_rm->clearSquashSignal();
+        } else {
+            squash(fromCommit->commitInfo[tid].doneSeqNum, tid);
+        }
+        RNUI::clearSquashSignal();
 
         return true;
     } else if (!fromCommit->commitInfo[tid].robSquashing &&
@@ -1442,6 +1593,10 @@ Rename::checkSignalsAndUpdate(ThreadID tid)
 
         // Put instruction into queue here.
         serial_inst->clearSerializeBefore();
+
+        // CHAOS IDU (M004): record SerializeStall release.
+        if (cpu->chaosIDU)
+            cpu->chaosIDU->noteRenameSerialize(serial_inst.get(), false);
 
         if (!skidBuffer[tid].empty()) {
             skidBuffer[tid].push_front(serial_inst);

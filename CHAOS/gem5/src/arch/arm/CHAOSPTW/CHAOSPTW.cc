@@ -1,193 +1,133 @@
 #include "arch/arm/CHAOSPTW/CHAOSPTW.hh"
-#include "params/CHAOSPTW.hh"
-#include "arch/arm/mmu.hh"
-#include "base/trace.hh"
-#include "debug/CHAOSPTW.hh"
-#include "sim/core.hh"  // curTick() (D1-style tick window)
 
-#include <iostream>
-#include <fstream>
-#include <cstring>
+#include "arch/arm/table_walker.hh"   // WalkUnit, setChaosPTW
+#include "debug/CHAOSPTW.hh"
+#include "params/CHAOSPTW.hh"
 
 namespace gem5
 {
 
     CHAOSPTW::CHAOSPTW(const CHAOSPTWParams &p)
         : SimObject(p),
-          mmu(dynamic_cast<ArmISA::MMU *>(p.mmu)),
+          walker(p.walker),
+          fi_mode(stringToMode(p.mode)),
           probability(p.probability),
-          num_bits(p.bitsToChange),
+          first_clock(p.firstClock),
+          last_clock(p.lastClock),
           fault_mask(p.faultMask),
-          byte_offset(p.byteOffset),
-          clear_valid_bit(p.clearValidBit),
           ptw_ecc(p.ptwEcc),
-          first_clock(Cycles(p.firstClock)),
-          last_clock(Cycles(p.lastClock)),
           max_faults(p.maxFaults),
-          faults_injected_count(0),
           rng_seed(p.rngSeed),
-          write_log(p.writeLog),
-          rng([this]() {
-              std::random_device local_rd;
-              return rng_seed != 0 ? std::mt19937(rng_seed) : std::mt19937(local_rd());
-          }()),
-          log_stream(nullptr),
-          stats(nullptr)
+          events_to_skip(p.eventsToSkip),
+          skip_empty_pte(p.skipEmptyPte),
+          kernel_walk_only(p.kernelWalkOnly),
+          write_log(p.writeLog)
     {
         if (probability > 0.0f) {
             log_stream = simout.create("ptw_injections.log", false, true);
-            if (!log_stream || !log_stream->stream()) {
+            if (!log_stream || !log_stream->stream())
                 panic("CHAOSPTW: Could not open log file");
-            }
-            stats = std::make_unique<Stats>(this);
-            // SELF-ATTACH: register on the MMU so table_walker.cc can reach
-            // this injector via mmu->getPtwInj(). mmu was passed as a Param.
-            if (mmu) {
-                mmu->setPtwInj(this);
-            } else {
-                warn("CHAOSPTW: no mmu attached; injector will be inert.\n");
-            }
+            rng.seed(rng_seed != 0 ? rng_seed : rd());
         }
-    }
-
-    void
-    CHAOSPTW::startup()
-    {
-        // D1-style: snapshot firstClock/lastClock as SIM TICKS (curTick domain).
-        // The table walker is not a ClockedObject; ticks are the only reachable
-        // time base. last_clock==0 means unrestricted.
-        first_tick = (Tick)first_clock;
-        last_tick = (last_clock == Cycles(0)) ? (Tick)0 : (Tick)last_clock;
     }
 
     CHAOSPTW::~CHAOSPTW() {}
 
-    uint64_t
-    CHAOSPTW::generateRandomMask(int bits_to_change)
-    {
-        // 8-bit mask (applied to one byte of the descriptor).
-        uint64_t mask = 0;
-        std::uniform_int_distribution<int> bitDist(0, 7);
-        while (bits_to_change-- > 0) mask |= (1ULL << bitDist(rng));
-        return mask;
+    CHAOSPTW::Mode
+    CHAOSPTW::stringToMode(const std::string &s) {
+        if (s == "clear_valid") return Mode::ClearValid;
+        // v1.3 Phase 20 (H7 redesign)
+        if (s == "two_bit_corrupt") return Mode::TwoBitCorrupt;
+        return Mode::SingleBitXor;  // default / unknown
     }
 
-    void
-    CHAOSPTW::writeLog(Addr desc_addr, uint64_t orig, uint64_t corr,
-                       bool became_invalid, bool ecc_corrected)
-    {
-        if (!write_log) return;
-        *(log_stream->stream())
-            << "Tick: " << curTick()
-            << ", Site: ptw_descriptor_read"
-            << ", DescAddr: 0x" << std::hex << desc_addr
-            << ", Orig: 0x" << orig
-            << ", Corrupted: 0x" << corr
-            << ", BecameInvalid: " << (became_invalid ? 1 : 0)
-            << ", EccCorrected: " << (ecc_corrected ? 1 : 0)
-            << ", EccModel: " << (ptw_ecc ? 1 : 0)
-            << ", ClearValidBit: " << (clear_valid_bit ? 1 : 0)
-            << std::dec << std::endl;
-    }
-
-    static bool longDescInvalid(uint64_t v) { return (v & 0x3) == 0; }
-    static bool shortDescInvalid(uint32_t v) { return (v & 0x1) == 0; }
-    static int popcount64(uint64_t v) { return __builtin_popcountll(v); }
-
-    void
-    CHAOSPTW::corruptDescriptor(uint8_t *data, unsigned size, Addr desc_addr)
-    {
-        if (probability <= 0.0f) return;
-        // D1-style tick window (curTick, NOT cpu->curCycle).
+    bool
+    CHAOSPTW::inWindow() {
         Tick now = curTick();
-        if (now < first_tick) return;
-        if (last_tick != 0 && now > last_tick) return;
-        if (max_faults != 0 && faults_injected_count >= max_faults) return;
-
-        // Probability gate: per-descriptor-fetch Bernoulli. >= for D5 consistency.
-        std::uniform_real_distribution<float> dist(0.0f, 1.0f);
-        if (dist(rng) >= probability) return;
-        if (size == 0) return;
-
-        uint64_t orig = 0;
-        std::memcpy(&orig, data, size);
-
-        // clearValidBit: force-clear descriptor valid bits (bits[1:0] for long,
-        // bit[0] for short) — a 2-bit clear that is uncorrectable by ECC,
-        // reliably manufacturing spurious translation faults (core179's 73
-        // spurious ESR=0x96000044). Takes precedence over the bit-flip path.
-        if (clear_valid_bit) {
-            uint64_t clear_mask = (size == 8) ? 0x3ULL : 0x1ULL;
-            uint64_t old_val = 0;
-            std::memcpy(&old_val, data, size);
-            uint64_t new_val = old_val & ~clear_mask;
-            std::memcpy(data, &new_val, size);
-            uint64_t corr = 0;
-            std::memcpy(&corr, data, size);
-            bool became_invalid = (size == 8) ? longDescInvalid(corr)
-                                              : shortDescInvalid((uint32_t)corr);
-            stats->numFaultsInjected++;
-            ++faults_injected_count;
-            if (became_invalid) stats->numSpuriousFaults++;
-            else stats->numBenignFlips++;
-            writeLog(desc_addr, orig, corr, became_invalid, false);
-            DPRINTF(CHAOSPTW, "CHAOSPTW: clearValidBit desc @%#x "
-                    "(%#lx->%#lx) invalid=%d\n", desc_addr, orig, corr,
-                    became_invalid);
-            return;
-        }
-
-        // Bit-flip path. Choose the byte to flip.
-        int off = byte_offset;
-        if (off < 0) {
-            std::uniform_int_distribution<int> bd(0, (int)size - 1);
-            off = bd(rng);
-        }
-        if (off >= (int)size) off = (int)size - 1;
-
-        uint64_t mask = fault_mask ? (fault_mask & 0xff)
-                                   : generateRandomMask(num_bits);
-        if (mask == 0) return;
-
-        // H7 self-variable: ECC corrects single-bit flips; only >=2-bit survive.
-        int flips = popcount64(mask);
-        if (ptw_ecc && flips < 2) {
-            stats->numEccCorrected++;
-            if (write_log) {
-                *(log_stream->stream())
-                    << "Tick: " << curTick()
-                    << " ECC-corrected single-bit flip (mask=0x" << std::hex
-                    << mask << std::dec << ") — no spurious.\n";
-            }
-            return;
-        }
-
-        data[off] ^= (uint8_t)mask;
-        uint64_t corr = 0;
-        std::memcpy(&corr, data, size);
-
-        bool became_invalid = (size == 8) ? longDescInvalid(corr)
-                                          : shortDescInvalid((uint32_t)corr);
-        stats->numFaultsInjected++;
-        ++faults_injected_count;
-        if (became_invalid) stats->numSpuriousFaults++;
-        else stats->numBenignFlips++;
-        writeLog(desc_addr, orig, corr, became_invalid, false);
-        DPRINTF(CHAOSPTW, "CHAOSPTW: flipped byte %d mask %#x of desc "
-                "@%#x (%#lx->%#lx) invalid=%d\n", off, mask, desc_addr,
-                orig, corr, became_invalid);
+        Tick f = first_clock * 1000;
+        if (now < f) return false;
+        if (last_clock != 0 && now > last_clock * 1000) return false;
+        return true;
     }
 
-    CHAOSPTW::Stats::Stats(statistics::Group *parent)
-        : statistics::Group(parent),
-          ADD_STAT(numFaultsInjected, statistics::units::Count::get(),
-                   "Total PTW descriptor faults injected (D3)"),
-          ADD_STAT(numSpuriousFaults, statistics::units::Count::get(),
-                   "Flips that produced an invalid PTE (-> spurious fault)"),
-          ADD_STAT(numBenignFlips, statistics::units::Count::get(),
-                   "Flips the PTE survived (no invalid)"),
-          ADD_STAT(numEccCorrected, statistics::units::Count::get(),
-                   "Single-bit flips corrected by ptwEcc (H7: ECC-on suppresses)")
-    {}
+    bool
+    CHAOSPTW::maybeCorrupt(uint64_t &pte_data, unsigned lookup_level, Addr vaddr)
+    {
+        if (probability <= 0.0f) return false;
+        if (max_faults != 0 && faults_injected_count >= max_faults) return false;
+        if (!inWindow()) return false;
+
+        // v1.2 Phase 17 (H7 fix): resident-PTE gate — clear_valid on an
+        // EMPTY entry (0x0) is a no-op; the H7 arm needs resident PTEs.
+        if (skip_empty_pte && pte_data == 0) return false;
+
+        // v1.3 Phase 20 (H7 redesign): kernel-mode-walk filter — the
+        // TTBR1 range (top bits all-ones, 0xffff... ) is the kernel
+        // address space; its walks cannot take the user page-fault
+        // refill path (the 0/30-panic self-heal from the v1.2 pilot).
+        if (kernel_walk_only && (vaddr >> 40) != 0xffffffULL) return false;
+
+        // v1.2 Phase 17 (H7 fix): fixed skip (driver-provided) so the
+        // injection lands on a seed-dependent walk event — the pilot showed
+        // 60/60 seeds hitting the SAME first-eligible (dead) event.
+        if (events_to_skip > 0) { --events_to_skip; return false; }
+
+        std::uniform_real_distribution<float> pd(0.0f, 1.0f);
+        if (pd(rng) > probability) return false;
+
+        uint64_t old = pte_data;
+        // §2.10: bit-flip the PTE. single_bit_xor: random bit XOR.
+        // clear_valid: clear the PTE valid bit (conditionalValidBit, H7).
+        if (fi_mode == Mode::ClearValid) {
+            pte_data &= ~((uint64_t)1);  // bit0 = valid (approx; AArch64 PTE)
+        } else if (fi_mode == Mode::TwoBitCorrupt) {
+            // v1.3 Phase 20 (H7 redesign): ADJACENT 2-bit corruption — the
+            // SECDED detect-but-not-correct shape (a random 2-bit XOR is
+            // usually non-adjacent; adjacent pairs are the realistic MBU).
+            uint64_t mask = 0;
+            if (fault_mask) {
+                mask = fault_mask;
+            } else {
+                int start = (int)(rng() % 63);
+                mask = (1ULL << start) | (1ULL << (start + 1));
+            }
+            pte_data ^= mask;
+        } else {
+            uint64_t mask = fault_mask ? fault_mask : (1ULL << (rng() % 64));
+            pte_data ^= mask;
+        }
+        // H7 ptwEcc: if ECC-on, the corrupted PTE is "detected" and the walk
+        // re-fetches a clean PTE — so log but DON'T apply the corruption (the
+        // ECC catches it). ECC-off: apply (spurious > 0). Honest model.
+        bool applied = true;
+        if (ptw_ecc) {
+            pte_data = old;  // ECC catches it -> revert (spurious≈0)
+            applied = false;
+        }
+        faults_injected_count++;
+        if (write_log) {
+            *(log_stream->stream()) << "Tick: " << curTick()
+                << ", Site: ptw_doLongDescriptor, L" << lookup_level
+                << ", vaddr=0x" << std::hex << vaddr
+                << ", old_pte=0x" << old
+                << ", new_pte=0x" << pte_data << std::dec
+                << ", ptwEcc=" << (ptw_ecc ? "on" : "off")
+                << ", applied=" << (applied ? "yes" : "no(ECC-caught)")
+                << ", faults_injected: " << faults_injected_count
+                << " (NOTE: FS-only — SE never calls doLongDescriptor)"
+                << std::endl;
+        }
+        return applied;
+    }
+
+    void
+    CHAOSPTW::startup() {
+        SimObject::startup();
+        // SELF-ATTACH: set the WalkUnit's chaosPTW pointer (Python config
+        // passes walker=; here we wire it so doLongDescriptor reaches us).
+        if (walker) {
+            walker->setChaosPTW(this);
+        }
+    }
 
 } // namespace gem5

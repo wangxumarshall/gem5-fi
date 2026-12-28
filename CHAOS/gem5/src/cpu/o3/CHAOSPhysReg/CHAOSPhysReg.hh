@@ -10,6 +10,7 @@
 #include "sim/eventq.hh"
 #include "cpu/base.hh"
 #include "base/output.hh"
+#include "cpu/o3/chaos_l0.hh"  // W2.5 L0 lifecycle interface state
 
 // o3::CPU (C++ class behind ArmO3CPU) is needed to reach regFile/renameMap.
 // We forward-declare it here (full definition pulled into the .cc via
@@ -47,6 +48,9 @@ class CHAOSPhysReg : public SimObject
     uint64_t overwritten_at_cycle = 0;     // cycle at which the injected value was overwritten
     bool overwrite_recorded = false;       // have we recorded overwritten_at_cycle?
     int traced_phys_idx = -1;              // phys idx being traced, or -1
+    ChaOSL0State l0;   // W2.5 L0 lifecycle state (chaos_l0.hh) — mirrors the
+                       // container-side counters; final CHAOS_L0 line from
+                       // an exit callback (l0Final)
 
     // target selection
     int target_phys_idx;     // phys fi_mode; -1 = random
@@ -66,21 +70,17 @@ class CHAOSPhysReg : public SimObject
     std::bitset<64> fault_mask;
     float bit_flip_prob, stuck_at_zero_prob, stuck_at_one_prob;
 
-    // F3: data-dependent trigger (method2 under-voltage). When trigger_value_mask
-    // != 0, inject only if (target_val & mask) == pattern. 0 = unconditional.
-    uint64_t trigger_value_mask;
-    uint64_t trigger_value_pattern;
-    std::string semantic_role;  // ABI role label for campaign heatmap (metadata)
-
     // timing
     Cycles first_clock, last_clock;
 
     // campaign control
     uint64_t max_faults;
     uint64_t faults_injected_count;
-    uint64_t rng_seed;
-
-    bool write_log;
+    uint64_t rng_seed;    bool write_log;
+    // §1.3/§2.1B F3 data-dependent trigger + semanticRole.
+    uint64_t trigger_value_mask = 0;
+    uint64_t trigger_value_pattern = 0;
+    std::string semantic_role;
 
     EventFunctionWrapper attackEvent, periodicCheck;
     EventFunctionWrapper readTraceEvent;  // polls read_count after inject
@@ -107,6 +107,7 @@ class CHAOSPhysReg : public SimObject
     void checkPermanent();
     void attackCheck();
     void readTraceCheck();          // poll read_count, reschedule until halt
+    void l0Final();                 // W2.5: exit-callback CHAOS_L0 line
     const char* faultTypeToString(FaultType f);
     static FaultType stringToFaultType(const std::string &s);
     static Mode stringToMode(const std::string &s);

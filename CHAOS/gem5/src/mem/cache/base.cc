@@ -43,9 +43,12 @@
  * Definition of BaseCache functions.
  */
 
+#include "cpu/o3/MMUPropagation/MMUPropagation.hh"
 #include "mem/cache/base.hh"
-
-#include "mem/cache/CHAOSCache/CHAOSCache.hh"
+#include "mem/cache/cache_fi.hh"
+#include "mem/cache/CHAOSCache/CHAOSCache.hh"  // v1.2 Phase 14: victim hook
+#include "cpu/o3/chaos_lsu_trigger.hh"  // LSU W2 F6 event source (CasSuccess)
+#include "cpu/o3/CHAOSPropagation/CHAOSPropagation.hh"  // LSU v3.2.4 store fault
 
 #include "base/compiler.hh"
 #include "base/logging.hh"
@@ -70,16 +73,8 @@
 namespace gem5
 {
 
-// Harpocrates L1D-ACE collector hooks (harp plan Task 3.1). No-ops unless
-// a CHAOSCov analyzer is mounted AND this cache is its target.
-void harp_cov_on_cache_write(void *cache, void *blk);
-void harp_cov_on_cache_read(void *cache, void *blk);
-void harp_cov_on_cache_evict(void *cache, void *blk);
-// SDC-ED Task 3.3: tag-face event — fired once per CPU-side access whose
-// tag comparison was performed in this cache (hit or miss). Owner-filtered
-// inside CHAOSCov (untracked caches are ignored).
-void harp_cov_on_cache_tag_access(void *cache);
-extern bool harp_enabled;
+// v1.2 Phase 14: the CHAOSCache victim-fault registry (declared in base.hh).
+CHAOSCache *BaseCache::chaosVictimHook = nullptr;
 
 BaseCache::CacheResponsePort::CacheResponsePort(const std::string &_name,
                                           BaseCache& _cache,
@@ -264,6 +259,7 @@ BaseCache::allocateWriteBuffer(PacketPtr pkt, Tick time)
     }
 
     writeBuffer.allocate(blk_addr, blkSize, pkt, time, order++);
+    cacheFiOnWriteBufferEnqueue(name().c_str(), pkt);
 
     if (writeBuffer.isFull()) {
         setBlocked((BlockedCause)MSHRQueue_WriteBuffer);
@@ -410,6 +406,11 @@ BaseCache::handleTimingReqMiss(PacketPtr pkt, MSHR *mshr, CacheBlk *blk,
                 // buffer and to schedule an event to the queued
                 // port and also takes into account the additional
                 // delay of the xbar.
+                // LSU W6 C11: MSHR merge corruption — when the F6 dirty-
+                // eviction event fires (proxy cadence), flip a low bit of the
+                // merging target's address BEFORE the merge. The coalesced
+                // request then carries the wrong address downstream.
+                chaosLsuF6Observe(ChaOSLsuEvent::DirtyEviction);
                 mshr->allocateTarget(pkt, forward_time, order++,
                                      allocOnFill(pkt->cmd));
                 if (mshr->getNumTargets() >= numTarget) {
@@ -553,6 +554,12 @@ BaseCache::recvTimingResp(PacketPtr pkt)
 {
     assert(pkt->isResponse());
 
+    // [MMU-TRACE v3] Cache response for an MMU transaction's demand access.
+    // Correlated by the Request's dyn_inst_seq + composite cache_req_id,
+    // never by address/tick proximity.
+    if (MMUPropagation *const mp = MMUPropagation::instance())
+        mp->mmuNoteCacheEvent("cache_response", name(), pkt, true);
+
     // all header delay should be paid for by the crossbar, unless
     // this is a prefetch response from above
     panic_if(pkt->headerDelay != 0 && pkt->cmd != MemCmd::HardPFResp,
@@ -618,6 +625,9 @@ BaseCache::recvTimingResp(PacketPtr pkt)
 
         const bool allocate = (writeAllocator && mshr->wasWholeLineWrite) ?
             writeAllocator->allocate() : mshr->allocOnFill();
+        // LSU W6 C12: fill/writeback timing corruption — the event hook
+        // lets the injector delay or drop this fill (data never arrives).
+        chaosLsuF6Observe(ChaOSLsuEvent::SqForward);
         blk = handleFill(pkt, blk, writebacks, allocate);
         assert(blk != nullptr);
         ppFill->notify(CacheAccessProbeArg(pkt, accessor));
@@ -664,6 +674,10 @@ BaseCache::recvTimingResp(PacketPtr pkt)
             // check the isFull condition before and after as we might
             // have been using the reserved entries already
             const bool was_full = mshrQueue.isFull();
+            // LSU W6 C14: MSHR busy/release corruption — the event hook
+            // lets the injector decide whether to prevent this deallocation
+            // (MSHR stays allocated = permanent stall for that block).
+            chaosLsuF6Observe(ChaOSLsuEvent::DirtyEviction);
             mshrQueue.deallocate(mshr);
             if (was_full && !mshrQueue.isFull()) {
                 clearBlocked(Blocked_NoMSHRs);
@@ -830,15 +844,22 @@ BaseCache::functionalAccess(PacketPtr pkt, bool from_cpu_side)
     }
 }
 
+// [MMU-TRACE v3] MSHR allocation for an MMU transaction's demand miss.
+// Only the real allocateMissBuffer tail calls this; unrelated traffic is
+// filtered inside mmuNoteCacheEvent by the Request's dyn_inst_seq.
+void
+BaseCache::chaosMmuMshrAlloc(PacketPtr pkt, MSHR *mshr)
+{
+    if (MMUPropagation *const mp = MMUPropagation::instance()) {
+        mp->mmuNoteCacheEvent("mshr_alloc", name(), pkt, false,
+                              mshr ? mshr->order : 0);
+    }
+}
+
 void
 BaseCache::updateBlockData(CacheBlk *blk, const PacketPtr cpkt,
     bool has_old_data)
 {
-    // Harpocrates L1D-ACE: block data (re)written by a store / writeback /
-    // fill update — opens a new interval (Task 3.1).
-    if (harp_enabled && blk)
-        harp_cov_on_cache_write(this, blk);
-
     CacheDataUpdateProbeArg data_update(
         regenerateBlkAddr(blk), blk->isSecure(),
         blk->getSrcRequestorId(), accessor);
@@ -849,9 +870,42 @@ BaseCache::updateBlockData(CacheBlk *blk, const PacketPtr cpkt,
         }
     }
 
+    // [DA04/SQ01][LSU v3.2.4] observation-only: capture the actual cache-line
+    // byte update for a registered faulted store. A DA04 masked write must
+    // leave every disabled lane byte-identical; that is the proof the fault
+    // reached the memory write. No CPU/cache state is mutated here.
+    std::vector<uint8_t> pre_bytes;
+    bool trace_store = false;
+    unsigned trace_off = 0;
+    if (cpkt && cpkt->isWrite() && cpkt->req &&
+            cpkt->req->hasInstSeqNum() && CHAOSPropagation::instance() &&
+            CHAOSPropagation::instance()->isFaultStore(
+                cpkt->req->getReqInstSeqNum())) {
+        trace_store = true;
+        trace_off = cpkt->getOffset(blkSize);
+        pre_bytes.assign(blk->data + trace_off,
+                         blk->data + trace_off + cpkt->getSize());
+    }
+
+    // v3.2.4 review fix: a different dynamic store writing over a registered
+    // faulted byte invalidates that byte as a source for later loads.
+    if (cpkt && cpkt->isWrite() && cpkt->req && cpkt->req->hasVaddr() &&
+            CHAOSPropagation::instance()) {
+        CHAOSPropagation::instance()->noteStoreWrite(cpkt);
+    }
+
     // Actually perform the data update
     if (cpkt) {
         cpkt->writeDataToBlock(blk->data, blkSize);
+    }
+
+    if (trace_store) {
+        const std::vector<uint8_t> post_bytes(
+            blk->data + trace_off,
+            blk->data + trace_off + pre_bytes.size());
+        CHAOSPropagation::instance()->noteStoreMemWrite(
+            cpkt, regenerateBlkAddr(blk), cpkt->getConstPtr<uint8_t>(),
+            pre_bytes, post_bytes, trace_off);
     }
 
     if (ppDataUpdate->hasListeners()) {
@@ -1164,13 +1218,9 @@ void
 BaseCache::satisfyRequest(PacketPtr pkt, CacheBlk *blk, bool, bool)
 {
     assert(pkt->isRequest());
+    cacheFiM001Satisfy(name().c_str(), pkt, blk, blkSize);
 
     assert(blk && blk->isValid());
-
-    // Harpocrates L1D-ACE: demand read of a resident block extends its
-    // ACE interval (Task 3.1).
-    if (harp_enabled && pkt->isRead() && blk)
-        harp_cov_on_cache_read(this, blk);
     // Occasionally this is not true... if we are a lower-level cache
     // satisfying a string of Read and ReadEx requests from
     // upper-level caches, a Read will mark the block as shared but we
@@ -1202,6 +1252,12 @@ BaseCache::satisfyRequest(PacketPtr pkt, CacheBlk *blk, bool, bool)
 
             // execute AMO operation
             (*(pkt->getAtomicOp()))(blk_data);
+
+            // LSU W2 F6 event source (09 §2.1 map): an atomic RMW (LLSC
+            // CAS/SWAP family) just committed against this block. The
+            // non-atomic cmpAndSwap path below is a W8 refinement (its
+            // match/miss verdict is internal to cmpAndSwap) — recorded.
+            chaosLsuF6Observe(ChaOSLsuEvent::CasSuccess);
 
             // Inform of this block's data contents update
             if (ppDataUpdate->hasListeners()) {
@@ -1259,6 +1315,7 @@ BaseCache::satisfyRequest(PacketPtr pkt, CacheBlk *blk, bool, bool)
         DPRINTF(CacheVerbose, "%s for %s (invalidation)\n", __func__,
                 pkt->print());
     }
+    cacheFiAfterSatisfy(name().c_str(), pkt, blk, blkSize);
 }
 
 /////////////////////////////////////////////////////
@@ -1323,16 +1380,7 @@ BaseCache::access(PacketPtr pkt, CacheBlk *&blk, Cycles &lat,
     // Access block in the tags
     Cycles tag_latency(0);
     blk = tags->accessBlock(pkt, tag_latency);
-
-    // SDC-ED Task 3.3: the tag comparison just happened for this CPU-side
-    // access (accessBlock is the lookup path — hit or miss, the tag array
-    // was read and compared). One tag-face event per access; the collector
-    // counts it as tag-plane coverage (ECC-blind face), never as an ACE
-    // interval. Uncacheable/eviction/writeback packets reaching access()
-    // also paid a tag lookup, so they count too — any tag array read is
-    // tag-plane exposure.
-    if (harp_enabled)
-        harp_cov_on_cache_tag_access(this);
+    cacheFiNoteLookup(name().c_str(), pkt, blk, blkSize);
 
     DPRINTF(Cache, "%s for %s %s\n", __func__, pkt->print(),
             blk ? "hit " + blk->print() : "miss");
@@ -1604,13 +1652,6 @@ CacheBlk*
 BaseCache::handleFill(PacketPtr pkt, CacheBlk *blk, PacketList &writebacks,
                       bool allocate)
 {
-    // Harpocrates L1D-ACE: a fill writes new data into the block — write
-    // event (Task 3.1). (updateBlockData is also hooked; a fill that
-    // routes through it fires twice, which is idempotent for the ledger:
-    // the second write simply re-opens the same-birth interval.)
-    if (harp_enabled && blk)
-        harp_cov_on_cache_write(this, blk);
-
     assert(pkt->isResponse());
     Addr addr = pkt->getAddr();
     bool is_secure = pkt->isSecure();
@@ -1696,6 +1737,7 @@ BaseCache::handleFill(PacketPtr pkt, CacheBlk *blk, PacketList &writebacks,
 
         updateBlockData(blk, pkt, has_old_data);
     }
+    cacheFiOnFill(name().c_str(), pkt, blk, has_old_data, blkSize);
     // The block will be ready when the payload arrives and the fill is done
     blk->setWhenReady(clockEdge(fillLatency) + pkt->headerDelay +
                       pkt->payloadDelay);
@@ -1786,10 +1828,6 @@ BaseCache::invalidateBlock(CacheBlk *blk)
 void
 BaseCache::evictBlock(CacheBlk *blk, PacketList &writebacks)
 {
-    // Harpocrates L1D-ACE: eviction closes the block's interval (Task 3.1).
-    if (harp_enabled && blk)
-        harp_cov_on_cache_evict(this, blk);
-
     PacketPtr pkt = evictBlock(blk);
     if (pkt) {
         writebacks.push_back(pkt);
@@ -1836,15 +1874,13 @@ BaseCache::writebackBlk(CacheBlk *blk)
 
     pkt->allocate();
     pkt->setDataFromBlock(blk->data, blkSize);
+    cacheFiOnWriteback(name().c_str(), pkt, blk, blkSize);
 
-    // CHAOS §5.8A victim-field injection: corrupt the writeback payload
-    // AFTER the data was copied from the (intact) block — models a fault
-    // in the writeback/eviction data path (the line in the cache is
-    // fine; what goes DOWN is wrong). Hot path: no injector -> identical
-    // to upstream.
-    if (chaosCacheVictim) {
-        chaosCacheVictim->chaosCorruptWriteback(pkt, blk);
-    }
+    // v1.2 Phase 14 (plan item 2): victim/writeback-path fault. The
+    // registered CHAOSCache may XOR a byte of the IN-FLIGHT payload (the
+    // cache array stays clean). nullptr = zero regression.
+    if (chaosVictimHook)
+        chaosVictimHook->maybeCorruptVictim(pkt);
 
     // When a block is compressed, it must first be decompressed before being
     // sent for writeback.
@@ -2091,6 +2127,7 @@ BaseCache::sendWriteQueuePacket(WriteQueueEntry* wq_entry)
     PacketPtr tgt_pkt = wq_entry->getTarget()->pkt;
 
     DPRINTF(Cache, "%s: write %s\n", __func__, tgt_pkt->print());
+    cacheFiOnWriteBufferSend(name().c_str(), tgt_pkt);
 
     // forward as is, both for evictions and uncacheable writes
     if (!memSidePort.sendTimingReq(tgt_pkt)) {

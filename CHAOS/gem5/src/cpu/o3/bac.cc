@@ -43,7 +43,6 @@
 #include "base/trace.hh"
 #include "cpu/inst_seq.hh"
 #include "cpu/o3/dyn_inst.hh"
-#include "cpu/o3/CHAOSBPU/CHAOSBPU.hh"  // S8-4: BPU target-substitution hook
 #include "cpu/o3/ftq.hh"
 #include "cpu/o3/limits.hh"
 #include "debug/Activity.hh"
@@ -578,14 +577,11 @@ BAC::predict(ThreadID tid, const StaticInstPtr &inst, const FetchTargetPtr &ft,
     assert(ft->bpuHistory == nullptr);
     bool taken = bpu->predict(inst, ft->ftNum(), pc, tid, ft->bpuHistory);
 
-    // CHAOSBPU (S8-4): optionally substitute the predicted target (F5)
-    // or flip the direction (F1). Wrong speculative stream should squash
-    // (P(arch==golden after squash) ~= 1 — negative-control surface).
-    // `pc` is a PCStateBase& — downcast to PCStateWithNext (has npc()
-    // getter/setter) via the gem5 as<T>() idiom.
-    if (chaosBpu) {
-        taken = chaosBpu->maybeSubstituteTarget(
-            pc.as<GenericISA::PCStateWithNext>(), taken);
+    // §2.13 CHAOSBPU: post-predict F5 hook (decoupled path). dir_flip
+    // reverses `taken`; target_flip flips a bit of the predicted PC target.
+    // nullptr = no injection (zero regression).
+    if (chaosBPU) {
+        chaosBPU->maybeCorrupt(tid, taken, pc);
     }
 
     DPRINTF(Branch, "[tid:%i, ftn:%llu] History added.\n", tid, ft->ftNum());
@@ -935,6 +931,12 @@ BAC::updatePC(const DynInstPtr &inst, PCStateBase &fetch_pc,
             // here.
             predict_taken =
                 bpu->predict(inst->staticInst, inst->seqNum, fetch_pc, tid);
+            // §2.13 CHAOSBPU: coupled-front-end post-predict F5 hook (the
+            // active path when decoupledFrontEnd=false). dir_flip reverses
+            // predict_taken; target_flip flips a bit of fetch_pc.
+            if (chaosBPU) {
+                chaosBPU->maybeCorrupt(tid, predict_taken, fetch_pc);
+            }
         }
 
         DPRINTF(BAC,

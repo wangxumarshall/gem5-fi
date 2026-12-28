@@ -40,6 +40,7 @@
 
 #include "base/intmath.hh"
 #include "debug/Indirect.hh"
+#include "cpu/o3/CHAOSBPU/CHAOSBPUFI.hh"  // BPU-M003 hook
 
 namespace gem5
 {
@@ -134,6 +135,15 @@ SimpleIndirectPredictor::lookup(ThreadID tid, InstSeqNum sn,
     /** Do the prediction for indirect branches (no returns) */
     PCStateBase* target = nullptr;
     history->hit = lookup(tid, pc, target, history);
+
+    // BPU-M003 hook: single-shot substitution of the output copy (only after
+    // a real hit; never touches way->target). recordIndirect/pathHist side
+    // effects downstream are recorded as natural propagation.
+    if (target) {
+        if (auto *fi = chaosBpuFi()) {
+            fi->substIndirectTarget(tid, sn, pc, *target);
+        }
+    }
     return target;
 }
 

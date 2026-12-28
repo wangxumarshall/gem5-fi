@@ -41,6 +41,7 @@
 #include "mem/mem_ctrl.hh"
 
 #include "base/trace.hh"
+#include "mem/cache/cache_fi.hh"
 #include "debug/DRAM.hh"
 #include "debug/Drain.hh"
 #include "debug/MemCtrl.hh"
@@ -449,6 +450,7 @@ MemCtrl::recvTimingReq(PacketPtr pkt)
             return false;
         } else {
             addToWriteQueue(pkt, pkt_count, dram);
+            cacheFiOnMemCtrlWrite(pkt);
             // If we are not already scheduled to get a request out of the
             // queue, do so now
             if (!nextReqEvent.scheduled()) {

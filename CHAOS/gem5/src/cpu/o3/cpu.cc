@@ -42,11 +42,13 @@
  */
 
 #include "cpu/o3/cpu.hh"
+#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-2 observer (observeArchRead)
 
 #include "cpu/activity.hh"
 #include "cpu/checker/cpu.hh"
 #include "cpu/checker/thread_context.hh"
 #include "cpu/o3/dyn_inst.hh"
+#include "cpu/o3/ifu_fault.hh"
 #include "cpu/o3/limits.hh"
 #include "cpu/o3/thread_context.hh"
 #include "cpu/simple_thread.hh"
@@ -1090,6 +1092,12 @@ CPU::getArchReg(const RegId &reg, ThreadID tid)
 {
     const RegId flat = reg.flatten(*isa[tid]);
     PhysRegIdPtr phys_reg = commitRenameMap[tid].lookup(flat);
+    // ROB-M002 (round-2 observer): read-only committed-map read observation
+    // (records the SVC exit ABI read of X0 → the real phys tag/value).
+    if (chaosROBFault) {
+        chaosROBFault->observeArchRead(tid, flat, phys_reg,
+                                       regFile.getReg(phys_reg));
+    }
     return regFile.getReg(phys_reg);
 }
 
@@ -1190,7 +1198,7 @@ CPU::removeFrontInst(const DynInstPtr &inst)
 }
 
 void
-CPU::removeInstsNotInROB(ThreadID tid)
+CPU::removeInstsNotInROB(ThreadID tid, InstSeqNum branch_seq)
 {
     DPRINTF(O3CPU, "Thread %i: Deleting instructions from instruction"
             " list.\n", tid);
@@ -1221,6 +1229,12 @@ CPU::removeInstsNotInROB(ThreadID tid)
     while (inst_it != end_it) {
         assert(!instList.empty());
 
+        if ((*inst_it)->threadNumber == tid) {
+            ifu::noteDecodeSquash((*inst_it)->threadNumber, (*inst_it)->seqNum,
+                                  (*inst_it)->pcState().instAddr(), branch_seq,
+                                  "branch_redirect");
+        }
+
         squashInstIt(inst_it, tid);
 
         inst_it--;
@@ -1229,6 +1243,11 @@ CPU::removeInstsNotInROB(ThreadID tid)
     // If the ROB was empty, then we actually need to remove the first
     // instruction as well.
     if (rob_empty) {
+        if ((*inst_it)->threadNumber == tid) {
+            ifu::noteDecodeSquash((*inst_it)->threadNumber, (*inst_it)->seqNum,
+                                  (*inst_it)->pcState().instAddr(), branch_seq,
+                                  "branch_redirect");
+        }
         squashInstIt(inst_it, tid);
     }
 }
@@ -1251,6 +1270,13 @@ CPU::removeInstsUntil(const InstSeqNum &seq_num, ThreadID tid)
     while ((*inst_iter)->seqNum > seq_num) {
 
         bool break_loop = (inst_iter == instList.begin());
+
+        if ((*inst_iter)->threadNumber == tid) {
+            ifu::noteDecodeSquash((*inst_iter)->threadNumber,
+                                  (*inst_iter)->seqNum,
+                                  (*inst_iter)->pcState().instAddr(), seq_num,
+                                  "branch_redirect");
+        }
 
         squashInstIt(inst_iter, tid);
 

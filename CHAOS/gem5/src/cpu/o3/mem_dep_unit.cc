@@ -581,6 +581,15 @@ MemDepUnit::violation(const DynInstPtr &store_inst,
             violating_load->pcState().instAddr());
 }
 
+int
+MemDepUnit::memDepsFor(const DynInstPtr &inst) const
+{
+    auto it = memDepHash.find(inst->seqNum);
+    if (it == memDepHash.end())
+        return -1;
+    return it->second->memDeps;
+}
+
 void
 MemDepUnit::issue(const DynInstPtr &inst)
 {
@@ -640,6 +649,16 @@ MemDepUnit::dumpLists()
 #ifdef GEM5_DEBUG
     cprintf("Memory dependence entries: %i\n", MemDepEntry::memdep_count);
 #endif
+}
+
+// [LSU][STRICT-E2E] Read-only RP01 observability.
+bool
+MemDepUnit::chaosInReplay(InstSeqNum seq) const
+{
+    for (const auto &inst : instsToReplay)
+        if (inst && inst->seqNum == seq)
+            return true;
+    return false;
 }
 
 } // namespace o3

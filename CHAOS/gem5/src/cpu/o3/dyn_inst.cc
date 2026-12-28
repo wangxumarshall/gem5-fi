@@ -39,10 +39,16 @@
  */
 
 #include "cpu/o3/dyn_inst.hh"
+#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
+#include "cpu/o3/rnu_fi.hh"
 
 #include <algorithm>
 
 #include "base/intmath.hh"
+#include "cpu/o3/CHAOSExec/CHAOSExec.hh"  // §2.12 full def for maybeCorrupt call
+#include "cpu/o3/CHAOSFPU/CHAOSFPU.hh"    // §2.6 full def for maybeCorrupt call
+#include "cpu/o3/FPUInjector.hh"
+#include "cpu/o3/rfwb.hh"
 #include "debug/DynInst.hh"
 #include "debug/IQ.hh"
 #include "debug/O3PipeView.hh"
@@ -322,7 +328,10 @@ DynInst::markSrcRegReady(RegIndex src_idx)
 void
 DynInst::setSquashed()
 {
+    RFWB::onSquash(this);
     status.set(Squashed);
+    RNUI::onSquashInst(this);
+    fpu_fi::trace_squash(this);
 
     if (!isPinnedRegsRenamed() || isPinnedRegsSquashDone())
         return;
@@ -354,9 +363,29 @@ DynInst::execute()
     bool no_squash_from_TC = thread->noSquashFromTC;
     thread->noSquashFromTC = true;
 
+    iex::noteExecuteBegin(this);
+    if (cpu && cpu->chaosIQ)
+        cpu->chaosIQ->isuBeforeExecute(this);
+    fpu_fi::begin_exec(this);
     fault = staticInst->execute(this, traceData);
+    fpu_fi::end_exec(this);
+    if (cpu && cpu->chaosIQ)
+        cpu->chaosIQ->isuAfterExecute(this);
+    iex::noteExecuteEnd(this);
+
+    // §2.12 CHAOSExec / §2.6 CHAOSFPU: post-execute result corruption.
+    // Each injector filters by opClass (IntAlu/IntMult/IntDiv vs Float*/Simd*);
+    // CHAOSExec XORs the scalar integer result, CHAOSFPU XORs the FP blob.
+    // nullptr = no injection (zero regression). At most one fires per execute
+    // (the opClass filter is disjoint between int and FP).
+    if (fault == NoFault && cpu) {
+        if (cpu->chaosExec) cpu->chaosExec->maybeCorrupt(this);
+        if (cpu->chaosFPU)   cpu->chaosFPU->maybeCorrupt(this);
+    }
+    RFWB::onExecute(this, fault == NoFault);
 
     thread->noSquashFromTC = no_squash_from_TC;
+    RNUI::onExecute(this, fault == NoFault);
 
     return fault;
 }
@@ -372,6 +401,11 @@ DynInst::initiateAcc()
     thread->noSquashFromTC = true;
 
     fault = staticInst->initiateAcc(this, traceData);
+    iex::noteInitiateAcc(this);
+    if (isStore())
+        cacheFiNoteStoreAccess(this, effAddr, physEffAddr, effSize);
+    else if (isLoad())
+        cacheFiNoteLoadAccess(this, effAddr, physEffAddr, effSize);
 
     thread->noSquashFromTC = no_squash_from_TC;
 
@@ -395,6 +429,7 @@ DynInst::completeAcc(PacketPtr pkt)
     }
 
     fault = staticInst->completeAcc(pkt, this, traceData);
+    iex::noteCompleteAcc(this);
 
     thread->noSquashFromTC = no_squash_from_TC;
 

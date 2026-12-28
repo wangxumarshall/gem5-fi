@@ -1,312 +1,341 @@
 #include "cpu/o3/CHAOSFPU/CHAOSFPU.hh"
-#include "params/CHAOSFPU.hh"
-#include "cpu/o3/cpu.hh"
-#include "cpu/o3/rob.hh"
-#include "cpu/o3/dyn_inst.hh"
-#include "cpu/o3/dyn_inst_ptr.hh"
-#include "base/trace.hh"
+
+#include <cmath>
+#include <cstring>
+#include <limits>
+
+#include "cpu/o3/cpu.hh"          // o3::CPU
+#include "cpu/o3/dyn_inst.hh"     // DynInst, opClass, isFloating
+#include "cpu/op_class.hh"       // FloatAddOp/FloatMultOp/FloatMultAccOp/SimdFloat*
+#include "cpu/inst_res.hh"       // InstResult::corruptBlob
+#include "cpu/o3/chaos_event_sample.hh"  // v1.1 Phase 8.2 uniform sampling
 #include "debug/CHAOSFPU.hh"
-#include <iostream>
-#include <fstream>
+#include "sim/sim_exit.hh"
+#include "params/CHAOSFPU.hh"
 
 namespace gem5
 {
+
     CHAOSFPU::CHAOSFPU(const CHAOSFPUParams &p)
         : SimObject(p),
-          cpu(dynamic_cast<o3::CPU *>(p.cpu)),
+          cpu(p.cpu),
           probability(p.probability),
+          first_clock(p.firstClock),
+          last_clock(p.lastClock),
           fault_mask(p.faultMask),
-          num_bits_to_change(p.bitsToChange),
-          bit_seg(stringToBitSeg(p.bitSegment)),
-          first_clock(Cycles(p.firstClock)),
-          last_clock(Cycles(p.lastClock)),
           max_faults(p.maxFaults),
-          faults_injected_count(0),
           rng_seed(p.rngSeed),
           write_log(p.writeLog),
-          semantic_role(p.semanticRole),
-          rng([this]() {
-              std::random_device local_rd;
-              return rng_seed != 0 ? std::mt19937(rng_seed) : std::mt19937(local_rd());
-          }()),
-          inter_fault_cycles_dist(probability),
-          log_stream(nullptr),
-          attackEvent([this] { this->attackCheck(); }, name()),
-          stats(nullptr)
+          bitseg(p.bitseg),
+          fma_weighted(p.fmaWeighted),
+          recurring_stuck(p.recurringStuck),
+          rounding_sub(p.roundingSub),
+          f3_dependent(p.f3Dependent),
+          exp_lo(p.expLo),
+          exp_hi(p.expHi),
+          fpsr_suppress(p.fpsrSuppress)
     {
-        if (!cpu) throw std::runtime_error(
-            "CHAOSFPU: cpu not O3CPU. O3-only (needs robAccess).");
         if (probability > 0.0f) {
             log_stream = simout.create("fpu_injections.log", false, true);
             if (!log_stream || !log_stream->stream())
                 panic("CHAOSFPU: Could not open log file");
-            stats = std::make_unique<Stats>(this);
-            // v2 writeback-path hook: self-attach on the CPU so
-            // DynInst::setRegOperand can reach us (same pattern as
-            // lsqFwd/addrPath).
-            cpu->setChaosFPUHook(this);
+            rng.seed(rng_seed != 0 ? rng_seed : rd());
+        // v1.1 Phase 8.2: a FIXED skip (from the driver's uniform
+        // chaosPickSkip) overrides the legacy geometric draw. Sentinel
+        // UINT64_MAX (param default) keeps the old behavior so every
+        // existing campaign/manifest replays unchanged.
+        if (p.eventsToSkip != ~0ULL) {
+            fixed_skip_mode = true;
+            events_to_skip = p.eventsToSkip;
+        } else {
+            // Sampling-bias fix (findings.md Phase 2.2/3.0): skip a
+            // geometric(p=0.1) number of eligible events before the first
+            // injection so maxFaults=1 lands on a seed-dependent event.
+            std::geometric_distribution<uint64_t> skip_dist(0.1);
+            events_to_skip = skip_dist(rng);
+        }
+        count_only = p.countOnly;
         }
     }
 
-    void CHAOSFPU::startup() {
-        if (!probability) return;
-        // v1 ROB-head sampling only as a fallback; the primary v2 hook is
-        // event-driven from setRegOperand (no attackEvent needed when the
-        // writeback hook is armed). Keep the event for the legacy path so
-        // old manifests (events_to_skip semantics) still behave, but it
-        // will usually be redundant.
-        scheduleAttackEvent(first_clock + Cycles(inter_fault_cycles_dist(rng)));
-    }
-    CHAOSFPU::~CHAOSFPU() {}
-
-    // §5.6 v2 writeback-path hook: corrupt the FP result BEFORE it reaches
-    // the PhysReg + result queue. This is the true FSU data-path point.
-    void
-    CHAOSFPU::maybeCorruptWriteback(const PhysRegIdPtr &reg, RegVal &val)
+    CHAOSFPU::~CHAOSFPU()
     {
-        // FP filter: scalar FP (FloatRegClass) or SIMD FP (VecRegClass).
-        const RegClassType cls = reg->classValue();
-        if (cls != FloatRegClass && cls != VecRegClass) return;
-        // Time window ([firstClock, lastClock] CPU-cycle domain, same as
-        // the v1 attackEvent).
-        Cycles cur = cpu->curCycle();
-        if (cur < first_clock) return;
-        if (last_clock != Cycles(0) && cur > last_clock) return;
-        // G5 fault cap.
-        if (max_faults != 0 && faults_injected_count >= max_faults) return;
-        // Per-write Bernoulli draw.
-        std::uniform_real_distribution<float> d(0.0f, 1.0f);
-        if (d(rng) >= probability) return;
-
-        uint64_t mask = genMask();
-        if (mask == 0) return;
-        RegVal old = val;
-        val ^= mask;
-        stats->numFpResultCorrupted++;
-        stats->numFaultsInjected++;
-        ++faults_injected_count;
-        logCorruption("fp_writeback_result (v2 setRegOperand hook)",
-                      reg, cls, old, val, mask);
-    }
-
-    // Blob overload: same gates; XOR the mask into the first 8 bytes of
-    // the blob in place (vector lanes are little-endian packed).
-    void
-    CHAOSFPU::maybeCorruptWritebackBlob(const PhysRegIdPtr &reg,
-                                        const void *val)
-    {
-        const RegClassType cls = reg->classValue();
-        if (cls != FloatRegClass && cls != VecRegClass) return;
-        Cycles cur = cpu->curCycle();
-        if (cur < first_clock) return;
-        if (last_clock != Cycles(0) && cur > last_clock) return;
-        if (max_faults != 0 && faults_injected_count >= max_faults) return;
-        std::uniform_real_distribution<float> d(0.0f, 1.0f);
-        if (d(rng) >= probability) return;
-
-        uint64_t mask = genMask();
-        if (mask == 0) return;
-        uint8_t *bytes = const_cast<uint8_t*>(
-            static_cast<const uint8_t*>(val));
-        uint64_t old; __builtin_memcpy(&old, bytes, 8);
-        uint64_t neu = old ^ mask;
-        __builtin_memcpy(bytes, &neu, 8);
-        stats->numFpResultCorrupted++;
-        stats->numFaultsInjected++;
-        ++faults_injected_count;
-        logCorruption("fp_writeback_result (v2 setRegOperand blob hook)",
-                      reg, cls, old, neu, mask);
-    }
-
-    // §5.6 source-read hook (scalar RegVal overload).
-    void
-    CHAOSFPU::maybeCorruptRead(const PhysRegIdPtr &reg, RegVal &val)
-    {
-        const RegClassType cls = reg->classValue();
-        if (cls != FloatRegClass && cls != VecRegClass) return;
-        Cycles cur = cpu->curCycle();
-        if (cur < first_clock) return;
-        if (last_clock != Cycles(0) && cur > last_clock) return;
-        if (max_faults != 0 && faults_injected_count >= max_faults) return;
-        std::uniform_real_distribution<float> d(0.0f, 1.0f);
-        if (d(rng) >= probability) return;
-
-        uint64_t mask = genMask();
-        if (mask == 0) return;
-        RegVal old = val;
-        val ^= mask;
-        stats->numFpResultCorrupted++;
-        stats->numFaultsInjected++;
-        ++faults_injected_count;
-        logCorruption("fp_source_read (v3 getRegOperand hook)", reg, cls,
-                      old, val, mask);
-    }
-
-    // §5.6 source-read hook (blob overload — vector FP sources).
-    void
-    CHAOSFPU::maybeCorruptReadBlob(const PhysRegIdPtr &reg, void *val)
-    {
-        const RegClassType cls = reg->classValue();
-        if (cls != FloatRegClass && cls != VecRegClass) return;
-        Cycles cur = cpu->curCycle();
-        if (cur < first_clock) return;
-        if (last_clock != Cycles(0) && cur > last_clock) return;
-        if (max_faults != 0 && faults_injected_count >= max_faults) return;
-        std::uniform_real_distribution<float> d(0.0f, 1.0f);
-        if (d(rng) >= probability) return;
-
-        uint64_t mask = genMask();
-        if (mask == 0) return;
-        uint8_t *bytes = static_cast<uint8_t*>(val);
-        uint64_t old; __builtin_memcpy(&old, bytes, 8);
-        uint64_t neu = old ^ mask;
-        __builtin_memcpy(bytes, &neu, 8);
-        stats->numFpResultCorrupted++;
-        stats->numFaultsInjected++;
-        ++faults_injected_count;
-        logCorruption("fp_source_read (v3 getRegOperand blob hook)", reg,
-                      cls, old, neu, mask);
-    }
-
-    // shared corruption logger for the v2/v3 hooks
-    void
-    CHAOSFPU::logCorruption(const char *site, const PhysRegIdPtr &reg,
-                            RegClassType cls, uint64_t old, uint64_t neu,
-                            uint64_t mask)
-    {
-        if (!write_log) return;
-        *(log_stream->stream())
-            << "Cycle: " << cpu->curCycle()
-            << ", CPU: " << cpu->name()
-            << ", Site: " << site
-            << ", PhysReg[" << reg->index() << "]"
-            << ", Class: " << (cls == FloatRegClass ? "fp" : "vec")
-            << ", Old: 0x" << std::hex << old
-            << ", New: 0x" << std::hex << neu
-            << ", Mask: 0x" << mask << std::dec
-            << (!semantic_role.empty()
-                ? ", SemanticRole: " + semantic_role : "")
-            << std::endl;
-    }
-
-    CHAOSFPU::BitSeg CHAOSFPU::stringToBitSeg(const std::string &s) {
-        if (s == "low")  return BitSeg::Low;   // [0:11]
-        if (s == "mid")  return BitSeg::Mid;   // [12:47]
-        if (s == "high") return BitSeg::High;  // [48:63]
-        // §5.6D IEEE754 semantic segments (double layout: sign 63, exp
-        // 62-52, mantissa 51-0) — the config's --fpu_bit_segment choices.
-        if (s == "sign")    return BitSeg::Sign;     // [63]
-        if (s == "exp")     return BitSeg::Exp;      // [62:52]
-        if (s == "mantissa") return BitSeg::Mantissa; // [51:0]
-        return BitSeg::All;
-    }
-
-    void CHAOSFPU::scheduleAttackEvent(Cycles delay) {
-        if (!attackEvent.scheduled())
-            schedule(attackEvent, cpu->clockEdge(delay));
-    }
-
-    void CHAOSFPU::attackCheck() {
-        if (!probability) return;
-        uint64_t before = faults_injected_count;
-        for (ThreadID tid = 0; tid < cpu->numThreads; ++tid) {
-            gem5::ThreadContext *tc = cpu->getContext(tid);
-            if (!tc || tc->status() == ThreadContext::Halted) continue;
-            processFault(tid);
-        }
-        if (max_faults == 0 || faults_injected_count < max_faults) {
-            // method1-formal fix (same as CHAOSRenameMap): when an attempt
-            // was SKIPPED (head not a FP inst — e.g. the loop's loads/
-            // stores), geometric(1.0) yields a 0-cycle interval -> poll
-            // every cycle forever (observed: gemm_kernel + probability=1.0
-            // hung the sim with zero injections, only numSkippedNonFp
-            // growing). Enforce a minimum +1-cycle backoff on skip.
-            unsigned next = inter_fault_cycles_dist(rng);
-            if (faults_injected_count == before)  // no fault landed this try
-                next = std::max(next, (unsigned)1);
-            Cycles nc = cpu->curCycle() + Cycles(next);
-            if (last_clock == Cycles(0) || nc <= last_clock)
-                scheduleAttackEvent(Cycles(next));
+        // v1.1 Phase 8.2 countOnlyMode: the driver's dry-run learns
+        // N_eligible from this line (campaign.py parses the log).
+        if (count_only && log_stream && log_stream->stream()) {
+            *(log_stream->stream()) << "CHAOS_ELIGIBLE_COUNT=" << eligible_count
+                << std::endl;
         }
     }
 
-    uint64_t CHAOSFPU::genMask() {
-        if (fault_mask) return fault_mask;
-        int lo, hi;
-        switch (bit_seg) {
-            case BitSeg::Low:  lo=0;  hi=11; break;
-            case BitSeg::Mid:  lo=12; hi=47; break;
-            case BitSeg::High: lo=48; hi=63; break;
-            // §5.6D IEEE754 double segments (bit_spectrum.py-compatible)
-            case BitSeg::Sign:    lo=63; hi=63; break;
-            case BitSeg::Exp:     lo=52; hi=62; break;
-            case BitSeg::Mantissa: lo=0; hi=51; break;
-            default:           lo=0;  hi=63; break;
-        }
-        std::uniform_int_distribution<int> bd(lo, hi);
-        uint64_t m = 0;
-        for (int i = 0; i < num_bits_to_change; ++i) m |= (1ULL << bd(rng));
-        return m;
+    bool
+    CHAOSFPU::inWindow() {
+        // Frequency-correct: use the CPU's actual clock period for the
+        // cycles->ticks conversion (C0 2GHz=500t/cyc, C2-KP 2.6GHz~385t/cyc).
+        // The old *1000 assumed 1GHz and never opened the window on C2.
+        if (!cpu) return false;
+        auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
+        if (!o3cpu) return false;
+        Tick now = curTick();
+        Tick period = o3cpu->clockPeriod();
+        Tick f = first_clock * period;
+        if (now < f) return false;
+        if (last_clock != 0 && now > last_clock * period) return false;
+        return true;
     }
 
-    void CHAOSFPU::processFault(ThreadID tid) {
-        if (max_faults != 0 && faults_injected_count >= max_faults) return;
-        const o3::DynInstPtr &head = cpu->robAccess().readHeadInst(tid);
-        if (!head) { stats->numSkippedNonFp++; return; }
+    static bool isFpOpClass(OpClass oc) {
+        // §2.6 FSU opClass filter: all scalar Float* + SIMD FP.
+        return oc == FloatAddOp || oc == FloatCmpOp || oc == FloatCvtOp ||
+               oc == FloatMultOp || oc == FloatMultAccOp || oc == FloatDivOp ||
+               oc == FloatMiscOp || oc == FloatSqrtOp ||
+               oc == SimdFloatAddOp || oc == SimdFloatAluOp || oc == SimdFloatCmpOp ||
+               oc == SimdFloatCvtOp || oc == SimdFloatMultOp || oc == SimdFloatMultAccOp ||
+               oc == SimdFloatDivOp || oc == SimdFloatSqrtOp || oc == SimdFloatMiscOp;
+    }
 
-        // FP detection via DEST REGISTER CLASS, not isFloating(): the ARM
-        // ISA never sets the IsFloating static-inst flag (only x86/riscv/
-        // sparc operands.isa do) — observed on gemm_kernel: 144k head
-        // samples, 0 hits, because isFloating() is ALWAYS false on ARM.
-        // A scalar FP inst writes FloatRegClass; SIMD FP (FMLA/FMUL v*)
-        // writes VecRegClass. Both are the FSU data path.
-        bool is_fp = false;
-        for (size_t i = 0; i < head->numDestRegs(); ++i) {
-            PhysRegIdPtr dest = head->renamedDestIdx(i);
-            if (!dest) continue;
-            const RegClassType cls = dest->classValue();
-            if (cls == FloatRegClass || cls == VecRegClass) {
-                is_fp = true; break;
+    bool
+    CHAOSFPU::maybeCorrupt(o3::DynInst *dyn_inst)
+    {
+        if (!cpu || probability <= 0.0f) return false;
+        if (!count_only && max_faults != 0 && faults_injected_count >= max_faults)
+            return false;
+        if (!inWindow()) return false;
+        OpClass oc = dyn_inst->opClass();
+        if (!isFpOpClass(oc)) return false;
+
+        // v1.1 Phase 9 patch 1a-0: with the PRF-dest rewrite the corruptible
+        // stream is 'inst has an FP/vector destination register' — checkable
+        // directly from the dest-reg list (no InstResult involved).
+        bool has_fp_dest = false;
+        for (int i = 0; i < dyn_inst->numDestRegs(); i++) {
+            PhysRegIdPtr d = dyn_inst->renamedDestIdx(i);
+            if (d && !d->is(InvalidRegClass) &&
+                (d->classValue() == VecRegClass ||
+                 d->classValue() == FloatRegClass ||
+                 d->classValue() == VecElemClass)) {
+                has_fp_dest = true;
+                break;
             }
         }
-        if (!is_fp) {
-            stats->numSkippedNonFp++;
+
+        // v1.1 Phase 8.2 countOnlyMode: count only CORRUPTIBLE eligible
+        // events (no FP/vector dest = can never take the fault); never
+        // corrupt. The counted stream is identical to the stream the
+        // fixed-skip draw indexes into.
+        if (count_only) {
+            if (has_fp_dest) ++eligible_count;
+            return false;
+        }
+
+        // v1.1 Phase 8.2 fixed-skip mode: consume the skip ONLY on
+        // corruptible events so skip indexes the same stream countOnly
+        // counted. Legacy geometric mode keeps the old consume-on-eligible
+        // behavior (byte-identical replays for existing campaigns).
+        if (fixed_skip_mode && !has_fp_dest) return false;
+
+        // Sampling-bias fix (findings.md Phase 3.0): skip the first N
+        // eligible events (N ~ geometric(0.1) from the seed) so the
+        // single fault lands on a seed-dependent event.
+        if (events_to_skip > 0) {
+            --events_to_skip;
+            return false;
+        }
+
+        std::uniform_real_distribution<float> pd(0.0f, 1.0f);
+        if (pd(rng) > probability) return false;
+
+        // v1.1 Phase 9 patch 1a-0 — PRF-DEST REWRITE. The old path XORed
+        // the DynInst::instResult queue, whose ONLY consumer is the checker
+        // CPU (checker=Null in every CHAOS config) — FP/SIMD results reach
+        // the PRF via getWritableRegOperand (a direct PRF pointer used
+        // DURING staticInst->execute()) and never touch instResult, so the
+        // fault was architecturally INVISIBLE (Phase 8.1/8.2 root-cause:
+        // 6637 opClass-eligible events on cholesky, only 32 with any
+        // InstResult, zero effect on the checksum).
+        // Now: XOR the physical destination register's PRF storage directly,
+        // post-execute (the value is already written there). VecRegClass
+        // (all AArch64 FP/SIMD registers) via the writable PRF pointer;
+        // scalar classes via getReg/setReg.
+        // v1.1 Phase 9 patch 1a mode 1 — bitseg: pick the flip bit ONLY
+        // inside the requested IEEE754 double field. Field map (FP64):
+        //   sign=bit63 | exp=62..52 (exp_hi=62..58, exp_lo=57..52) |
+        //   mant=51..0 (mant_hi=51..35, mant_mid=34..18, mant_lo=17..0)
+        // A uniform whole-register pick hits the 52-bit mantissa 81% of
+        // the time — method3's field shows 85-93% AFTER workload filtering;
+        // bitseg isolates the field experimentally (the campaign stratifies
+        // over the six segments).
+        // v1.1 Phase 9 mode 6 — fpsr_suppress (E3 placeholder): the arch
+        // FPSR is only observable via an MRS read, which SE kernels never
+        // take — count the suppressed-flag events honestly and corrupt
+        // nothing. (A real arm would need an MRS-consuming kernel.)
+        if (fpsr_suppress) {
+            ++suppressed_count;
+            return false;
+        }
+
+        // v1.1 Phase 9 mode 4 — rounding_sub: one-ULP nudge to the
+        // OPPOSITE neighbor of the rounded result (E3 proxy for a flipped
+        // FPCR RMODE changing one rounding decision). Applies to the first
+        // FP/vector dest.
+        if (rounding_sub) {
+            bool okr = false;
+            auto *o3cpur = dynamic_cast<o3::CPU *>(cpu);
+            if (o3cpur) {
+              for (int i = 0; i < dyn_inst->numDestRegs() && !okr; i++) {
+                PhysRegIdPtr dest = dyn_inst->renamedDestIdx(i);
+                if (!dest || dest->is(InvalidRegClass)) continue;
+                if (dest->classValue() != VecRegClass) continue;
+                void *vp = o3cpur->getWritableReg(dest,
+                                                  dyn_inst->threadNumber);
+                if (!vp) continue;
+                uint64_t bits; std::memcpy(&bits, vp, 8);
+                double d; std::memcpy(&d, vp, 8);
+                if (!std::isfinite(d)) continue;
+                double other = (bits & 1)
+                    ? std::nextafter(d, -std::numeric_limits<double>::infinity())
+                    : std::nextafter(d,  std::numeric_limits<double>::infinity());
+                uint64_t obits; std::memcpy(&obits, &other, 8);
+                std::memcpy(vp, &obits, 8);
+                okr = true;
+              }
+            }
+            if (okr) {
+                faults_injected_count++;
+                if (write_log) {
+                    *(log_stream->stream()) << "Tick: " << curTick()
+                        << ", Site: dyn_inst_execute, opClass=" << (int)oc
+                        << ", sn=" << dyn_inst->seqNum
+                        << ", mode=rounding_sub, faults_injected: "
+                        << faults_injected_count << std::endl;
+                }
+            }
+            return okr;
+        }
+
+        RegVal mask;
+        if (recurring_stuck) {
+            // v1.1 Phase 9 mode 3 — the SAME fixed mask every event: the
+            // directed --fault_mask if given, else drawn once from the
+            // uniform pick and reused for the whole run.
+            if (!recurring_mask_drawn) {
+                recurring_mask = fault_mask ? fault_mask
+                                            : (1ULL << (rng() % 64));
+                recurring_mask_drawn = true;
+            }
+            mask = recurring_mask;
+        } else if (fault_mask) {
+            mask = fault_mask;
+        } else if (fma_weighted) {
+            // v1.1 Phase 9 mode 2 — fma_intermediate (E3 behavioral
+            // proxy, plan fallback (b)): draw the field from method3's
+            // matched distribution (mant 85% / exp 10% / sign 5%), then
+            // the bit uniformly within the field. Implemented as the
+            // mant_* / exp_* / sign bitseg ranges.
+            int lo, hi;
+            unsigned field = (unsigned)(rng() % 100);
+            if (field < 85)      { lo = 0;  hi = 51; }  // mantissa (52 bits)
+            else if (field < 95) { lo = 52; hi = 62; }  // exponent (11 bits)
+            else                 { lo = 63; hi = 63; }  // sign
+            int bit = lo + (int)(rng() % (unsigned)(hi - lo + 1));
+            mask = (1ULL << bit);
+        } else if (!bitseg.empty()) {
+            int lo = -1, hi = -1;
+            if      (bitseg == "sign")    { lo = 63; hi = 63; }
+            else if (bitseg == "exp_hi")  { lo = 58; hi = 62; }
+            else if (bitseg == "exp_lo")  { lo = 52; hi = 57; }
+            else if (bitseg == "mant_hi") { lo = 35; hi = 51; }
+            else if (bitseg == "mant_mid"){ lo = 18; hi = 34; }
+            else if (bitseg == "mant_lo") { lo = 0;  hi = 17; }
+            if (lo < 0)
+                panic("CHAOSFPU: unknown bitseg '%s'\n", bitseg.c_str());
+            int bit = lo + (int)(rng() % (unsigned)(hi - lo + 1));
+            mask = (1ULL << bit);
+        } else {
+            mask = (1ULL << (rng() % 64));
+        }
+        bool ok = false;
+        auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
+        // v1.1 Phase 9 mode 5 — f3_data_dependent gate: corrupt only when
+        // the first FP/vector dest's biased exponent is inside
+        // [exp_lo, exp_hi] (the --fpu_operand_range proxy; the trigger
+        // VALUE pattern needs the operands, which are gone post-execute —
+        // the result exponent is the honest post-hoc proxy).
+        if (f3_dependent && (exp_lo >= 0 || exp_hi >= 0)) {
+            int dexp = -1;
+            for (int i = 0; i < dyn_inst->numDestRegs() && dexp < 0; i++) {
+                PhysRegIdPtr dest = dyn_inst->renamedDestIdx(i);
+                if (!dest || dest->is(InvalidRegClass)) continue;
+                if (dest->classValue() != VecRegClass) continue;
+                void *vp = o3cpu->getWritableReg(dest,
+                                                 dyn_inst->threadNumber);
+                if (!vp) continue;
+                uint64_t bits; std::memcpy(&bits, vp, 8);
+                dexp = (int)((bits >> 52) & 0x7ff);
+            }
+            if (dexp < 0) return false;
+            if (exp_lo >= 0 && dexp < exp_lo) return false;
+            if (exp_hi >= 0 && dexp > exp_hi) return false;
+        }
+        for (int i = 0; i < dyn_inst->numDestRegs() && !ok; i++) {
+            PhysRegIdPtr dest = dyn_inst->renamedDestIdx(i);
+            if (!dest || dest->is(InvalidRegClass)) continue;
+            switch (dest->classValue()) {
+              case VecRegClass: {
+                // XOR the low 8 bytes of the vector register's PRF blob.
+                void *vp = o3cpu->getWritableReg(dest, dyn_inst->threadNumber);
+                if (!vp) break;
+                uint64_t *q = reinterpret_cast<uint64_t*>(vp);
+                *q ^= (uint64_t)mask;
+                ok = true;
+                break;
+              }
+              case FloatRegClass:
+              case VecElemClass: {
+                RegVal v = o3cpu->getReg(dest, dyn_inst->threadNumber);
+                o3cpu->setReg(dest, v ^ mask, dyn_inst->threadNumber);
+                ok = true;
+                break;
+              }
+              default:
+                break;  // int/cond/misc dests are CHAOSExec's scope
+            }
+        }
+        if (!ok) return false;  // no FP/vector dest register on this inst
+        faults_injected_count++;
+        if (write_log) {
+            *(log_stream->stream()) << "Tick: " << curTick()
+                << ", Site: dyn_inst_execute, opClass=" << (int)oc
+                << ", sn=" << dyn_inst->seqNum
+                << (bitseg.empty() ? std::string() : ", bitseg=" + bitseg)
+                << (fma_weighted ? ", mode=fma_intermediate" : "")
+                << (recurring_stuck ? ", mode=recurring_result_stuck" : "")
+                << ", mask=0x" << std::hex << mask << std::dec
+                << ", faults_injected: " << faults_injected_count
+                << std::endl;
+        }
+        return true;
+    }
+
+    void
+    CHAOSFPU::startup() {
+        SimObject::startup();
+        auto *o3cpu = dynamic_cast<o3::CPU *>(cpu);
+        if (!o3cpu) {
+            warn("CHAOSFPU: cpu is not an O3CPU; injector disabled.\n");
             return;
         }
-        if (head->getFault() != NoFault) { stats->numSkippedNonFp++; return; }
-
-        uint64_t mask = genMask();
-        if (mask == 0) return;
-        // Corrupt the front instResult (writeback data path) via DynInst method.
-        bool ok = head->corruptResultRegVal(mask);
-        if (!ok) { stats->numResultPopped++; return; }  // FP but result already popped (writeback done)
-        stats->numFpResultCorrupted++;
-        stats->numFaultsInjected++;
-        ++faults_injected_count;
-        writeLog(tid, mask, 0, 63);
+                o3cpu->setChaosFPU(this);
+        // v1.1 Phase 8.2: print CHAOS_ELIGIBLE_COUNT at sim exit (the
+        // destructor may not run before gem5's exit path tears everything
+        // down; the exit callback always fires).
+        if (count_only) {
+            registerExitCallback([this]() {
+                if (log_stream && log_stream->stream())
+                    *(log_stream->stream()) << "CHAOS_ELIGIBLE_COUNT="
+                        << eligible_count << std::endl;
+            });
+        }
     }
 
-    void CHAOSFPU::writeLog(ThreadID tid, uint64_t mask, int, int) {
-        if (!write_log) return;
-        *(log_stream->stream())
-            << "Cycle: " << cpu->curCycle()
-            << ", CPU: " << cpu->name()
-            << ", Thread: " << tid
-            << ", Site: fp_writeback_result"
-            << ", Mask: 0x" << std::hex << mask << std::dec
-            << (!semantic_role.empty() ? ", SemanticRole: " + semantic_role : "")
-            << std::endl;
-    }
-
-    CHAOSFPU::Stats::Stats(statistics::Group *parent)
-        : statistics::Group(parent),
-          ADD_STAT(numFaultsInjected, statistics::units::Count::get(),
-                   "Total Exec faults injected"),
-          ADD_STAT(numFpResultCorrupted, statistics::units::Count::get(),
-                   "Integer writeback results corrupted (data-path)"),
-          ADD_STAT(numSkippedNonFp, statistics::units::Count::get(),
-                   "Skipped (ROB empty / non-int / no result / faulting)"),
-          ADD_STAT(numResultPopped, statistics::units::Count::get(),
-                   "FP head reached but instResult already popped (writeback done — too late to corrupt)")
-    {}
 } // namespace gem5

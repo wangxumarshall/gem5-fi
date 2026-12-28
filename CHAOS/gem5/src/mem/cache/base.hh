@@ -100,19 +100,10 @@ struct BaseCacheParams;
 /**
  * A basic cache interface. Implements some common functions for speed.
  */
+class CHAOSCache;  // v1.2 Phase 14: victim-fault registry
+
 class BaseCache : public ClockedObject
 {
-  protected:
-    // CHAOS §5.8A victim-path injector (see base.cc writebackBlk). A
-    // pointer to avoid a header cycle; the injector registers itself in
-    // its constructor via the public setter below (G3 narrow-accessor
-    // pattern, same as Cache::getTags). Hot path checks one pointer.
-    class CHAOSCache *chaosCacheVictim = nullptr;
-
-  public:
-    /** CHAOS fault-injection support (§5.8A victim field). */
-    void setChaosCacheVictim(class CHAOSCache *c) { chaosCacheVictim = c; }
-
   protected:
     /**
      * Indexes to enumerate the MSHR queues.
@@ -124,6 +115,12 @@ class BaseCache : public ClockedObject
     };
 
   public:
+    // v1.2 Phase 14 (plan item 2): the CHAOSCache victim-fault registry.
+    // The injector wraps (not subclasses) the cache, so it registers here;
+    // writebackBlk consults the registry AFTER the packet data is set.
+    // nullptr = zero regression. PUBLIC: the injector sets it from its ctor.
+    static class CHAOSCache *chaosVictimHook;
+
     /**
      * Reasons for caches to be blocked.
      */
@@ -226,6 +223,11 @@ class BaseCache : public ClockedObject
             return false;
         }
     };
+
+    // [MMU-TRACE v3] Out-of-line MSHR-allocation observation for an MMU
+    // transaction's demand miss (base.hh cannot include the tracer header
+    // without a cycle). Read-only; no state change.
+    void chaosMmuMshrAlloc(PacketPtr pkt, MSHR *mshr);
 
 
     /**
@@ -1193,6 +1195,7 @@ class BaseCache : public ClockedObject
             setBlocked((BlockedCause)MSHRQueue_MSHRs);
         }
 
+        chaosMmuMshrAlloc(pkt, mshr);
         if (sched_send) {
             // schedule the send
             schedMemSideSendEvent(time);

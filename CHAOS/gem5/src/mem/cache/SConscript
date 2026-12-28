@@ -44,6 +44,7 @@ SimObject('Cache.py', sim_objects=[
     enums=['Clusivity'])
 
 Source('base.cc')
+Source('cache_fi.cc')
 Source('cache.cc')
 Source('cache_blk.cc')
 Source('mshr.cc')

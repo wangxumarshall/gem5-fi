@@ -43,12 +43,17 @@
 // iew.  There's a clear delay between issue and execute, yet backwards
 // communication happens simultaneously.
 
+#include "cpu/o3/FPUInjector.hh"
+#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
 #include "cpu/o3/iew.hh"
+#include "cpu/o3/rnu_fi.hh"
 
 #include <queue>
 
+#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-2 observer (observeSquashCutoff)
 #include "cpu/checker/cpu.hh"
 #include "cpu/o3/dyn_inst.hh"
+#include "cpu/o3/disp_fi.hh"
 #include "cpu/o3/fu_pool.hh"
 #include "cpu/o3/limits.hh"
 #include "cpu/timebuf.hh"
@@ -439,11 +444,22 @@ IEW::squash(ThreadID tid)
 {
     DPRINTF(IEW, "[tid:%i] Squashing all instructions.\n", tid);
 
+    // ROB-M005 (round-2 observer): read-only record of the IEW/IQ/LSQ squash
+    // cutoff (doneSeqNum) consumed from the commit broadcast.
+    if (cpu->chaosROBFault) {
+        cpu->chaosROBFault->observeSquashCutoff(
+            "iew", tid, fromCommit->commitInfo[tid].doneSeqNum);
+    }
+
     // Tell the IQ to start squashing.
     instQueue.squash(tid);
+    DispFI::onSquashRange(tid, fromCommit->commitInfo[tid].doneSeqNum,
+                          "IEW::squash");
 
     // Tell the LDSTQ to start squashing.
     ldstQueue.squash(fromCommit->commitInfo[tid].doneSeqNum, tid);
+    iex::noteSquashInfo(tid, fromCommit->commitInfo[tid].doneSeqNum,
+                        "commit_squash", 0);
     updatedQueues = true;
 
     // Clear the skid buffer in case it has any data in it.
@@ -475,6 +491,8 @@ IEW::squashDueToBranch(const DynInstPtr& inst, ThreadID tid)
     DPRINTF(IEW, "[tid:%i] [sn:%llu] Squashing from a specific instruction,"
             " PC: %s "
             "\n", tid, inst->seqNum, inst->pcState() );
+    iex::noteSquash(tid, inst->seqNum, inst->seqNum, "branch_redirect", 0);
+    DispFI::onBranchSquash(inst.get(), tid);
 
     if (!toCommit->squash[tid] ||
             inst->seqNum < toCommit->squashedSeqNum[tid]) {
@@ -484,6 +502,12 @@ IEW::squashDueToBranch(const DynInstPtr& inst, ThreadID tid)
 
         set(toCommit->pc[tid], inst->pcState());
         inst->staticInst->advancePC(*toCommit->pc[tid]);
+
+        if (cpu->chaosIQ) {
+            cpu->chaosIQ->isuBranchResolve(
+                inst, true, inst->readPredTarg(), inst->pcState(),
+                *toCommit->pc[tid], inst->seqNum);
+        }
 
         toCommit->mispredictInst[tid] = inst;
         toCommit->includeSquashInst[tid] = false;
@@ -498,6 +522,7 @@ IEW::squashDueToMemOrder(const DynInstPtr& inst, ThreadID tid)
 {
     DPRINTF(IEW, "[tid:%i] Memory violation, squashing violator and younger "
             "insts, PC: %s [sn:%llu].\n", tid, inst->pcState(), inst->seqNum);
+    iex::noteSquash(tid, inst->seqNum, inst->seqNum, "mem_order", 0);
     // Need to include inst->seqNum in the following comparison to cover the
     // corner case when a branch misprediction and a memory violation for the
     // same instruction (e.g. load PC) are detected in the same cycle.  In this
@@ -621,6 +646,7 @@ void
 IEW::skidInsert(ThreadID tid)
 {
     DynInstPtr inst = NULL;
+    unsigned disp_skid_moved = insts[tid].size();
 
     while (!insts[tid].empty()) {
         inst = insts[tid].front();
@@ -631,6 +657,7 @@ IEW::skidInsert(ThreadID tid)
                 "dispatch skidBuffer %i\n",tid, inst->seqNum,
                 inst->pcState(),tid);
 
+        DispFI::onSkidInsertInst(inst.get());
         skidBuffer[tid].push(inst);
     }
 
@@ -761,6 +788,7 @@ IEW::checkSignalsAndUpdate(ThreadID tid)
         dispatchStatus[tid] = Unblocking;
 
         unblock(tid);
+        DispFI::onUnblock(tid);
 
         return;
     }
@@ -899,6 +927,12 @@ IEW::dispatchInsts(ThreadID tid)
           ++dis_num_inst)
     {
         inst = insts_to_dispatch.front();
+        DispFI::setDispatchContext(inst.get(), tid,
+            dispatchStatus[tid] == Unblocking ? "Unblocking" :
+            (dispatchStatus[tid] == Squashing ? "Squashing" : "Running"),
+            insts_to_dispatch.front() ? insts_to_dispatch.front()->seqNum : 0);
+        if (dispatchStatus[tid] == Unblocking)
+            DispFI::onSkidRemove(inst.get());
 
         if (dispatchStatus[tid] == Unblocking) {
             DPRINTF(IEW, "[tid:%i] Issue: Examining instruction from skid "
@@ -944,6 +978,8 @@ IEW::dispatchInsts(ThreadID tid)
 
             // Call function to start blocking.
             block(tid);
+            DispFI::onBlock(tid, "IQ_FULL", inst.get());
+            DispFI::onBlockFeedback(tid, inst.get(), "IQ_FULL");
 
             // Set unblock to false. Special case where we are using
             // skidbuffer (unblocking) instructions but then we still
@@ -955,14 +991,26 @@ IEW::dispatchInsts(ThreadID tid)
         }
 
         // Check LSQ if inst is LD/ST
+        bool disp_lq_full = inst->isLoad() && ldstQueue.lqFull(tid);
+        if (inst->isLoad() && DispFI::enabled() && DispFI::isTarget(inst.get())) {
+            // DISP-M002: one-shot false-full on the target load's predicate.
+            unsigned lqfree = ldstQueue.numFreeLoadEntries(tid);
+            unsigned iqfree = instQueue.numFreeEntries(inst);
+            disp_lq_full = DispFI::lqFullDecision(inst.get(), disp_lq_full,
+                              (uint64_t)lqfree, (uint64_t)iqfree);
+        }
         if ((inst->isAtomic() && ldstQueue.sqFull(tid)) ||
-            (inst->isLoad() && ldstQueue.lqFull(tid)) ||
+            disp_lq_full ||
             (inst->isStore() && ldstQueue.sqFull(tid))) {
             DPRINTF(IEW, "[tid:%i] Issue: %s has become full.\n",tid,
                     inst->isLoad() ? "LQ" : "SQ");
 
             // Call function to start blocking.
             block(tid);
+            DispFI::onBlock(tid, inst->isLoad() ? "LQ_FULL" : "SQ_FULL",
+                            inst.get());
+            DispFI::onBlockFeedback(tid, inst.get(),
+                            inst->isLoad() ? "LQ_FULL" : "SQ_FULL");
 
             // Set unblock to false. Special case where we are using
             // skidbuffer (unblocking) instructions but then we still
@@ -1264,13 +1312,15 @@ IEW::executeInsts()
             // will be replaced and we will lose it.
             if (inst->getFault() == NoFault) {
                 inst->execute();
+                DispFI::onExecute(inst.get());
                 if (!inst->readPredicate())
                     inst->forwardOldRegs();
             }
 
             inst->setExecuted();
 
-            instToCommit(inst);
+            if (!RFWB::skipCommit(inst.get()))
+                instToCommit(inst);
         }
 
         updateExeInstStats(inst);
@@ -1306,6 +1356,11 @@ IEW::executeInsts()
                         "Redirecting fetch to PC: %s\n",
                         tid, inst->seqNum, inst->pcState());
                 // If incorrect, then signal the ROB that it must be squashed.
+                fpu_fi::trace_branch(inst.get(), inst->readPredTaken(),
+                                     inst->pcState().branching(),
+                                     inst->readPredTarg().instAddr(),
+                                     inst->pcState().instAddr());
+                fpu_fi::trace_squash_reason(inst->seqNum, "branch_mispredict");
                 squashDueToBranch(inst, tid);
 
                 ppMispredict->notify(inst);
@@ -1396,6 +1451,7 @@ IEW::writebackInsts()
         // Notify potential listeners that execution is complete for this
         // instruction.
         ppToCommit->notify(inst);
+        fpu_fi::trace_writeback(inst.get());
 
         // Some instructions will be sent to commit without having
         // executed because they need commit to handle them.
@@ -1404,7 +1460,11 @@ IEW::writebackInsts()
         // when it's ready to execute the strictly ordered load.
         if (!inst->isSquashed() && inst->isExecuted() &&
                 inst->getFault() == NoFault) {
+            if (cpu->chaosIQ)
+                cpu->chaosIQ->isuWriteback(inst);
             int dependents = instQueue.wakeDependents(inst);
+            iex::noteWriteback(inst.get(), dependents);
+            DispFI::onWriteback(inst.get());
 
             for (int i = 0; i < inst->numDestRegs(); i++) {
                 // Mark register as ready if not pinned
@@ -1413,15 +1473,28 @@ IEW::writebackInsts()
                     DPRINTF(IEW,"Setting Destination Register %i (%s)\n",
                             inst->renamedDestIdx(i)->index(),
                             inst->renamedDestIdx(i)->className());
-                    scoreboard->setReg(inst->renamedDestIdx(i));
+                    PhysRegIdPtr dreg = inst->renamedDestIdx(i);
+                    bool gb = scoreboard->getReg(dreg);
+                    if (!RFWB::skipGlobalReady(inst.get(), i, gb))
+                        scoreboard->setReg(dreg);
                 }
             }
+
+            RNUI::onWriteback(inst.get());
 
             if (dependents) {
                 iewStats.producerInst[tid]++;
                 iewStats.consumerInst[tid]+= dependents;
             }
             iewStats.writebackCount[tid]++;
+
+            // ROB-M005 (round-4): passive producer-writeback observation
+            // (read-only). Records the X21 producer's dest phys reg + value +
+            // global-ready publish + number of woken dependents.
+            if (cpu->chaosROBFault) {
+                cpu->chaosROBFault->observeM005Writeback(tid, inst.get(),
+                                                         dependents);
+            }
         }
     }
 }

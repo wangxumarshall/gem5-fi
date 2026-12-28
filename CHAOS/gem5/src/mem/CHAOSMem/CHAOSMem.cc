@@ -28,14 +28,14 @@ namespace gem5 {
     stuck_at_one_prob(p.stuckAtOneProb),
     cycles_permament_fault_check(p.cyclesPermamentFaultCheck),
     write_log(p.writeLog),
-    addr_mode(p.addrMode),
-    addr_xor_mask(p.addrXorMask ? p.addrXorMask : (Addr)0x1000),
-    protection_model(p.protectionModel),
     rng_seed(p.rngSeed),
     max_faults(p.maxFaults),
     faults_injected_count(0),
     target_start(p.addr_start),
     target_end(p.addr_end),
+    protection_model(p.protectionModel),
+    ecc_logic_fault(p.eccLogicFault),
+    addr_map_sub(p.addrMapSub),
     attackEvent([this]{ this->attackMemory(); }, name()),
     periodicCheck([this] { this->checkPermanent(); }, name() + ".periodicCheck"),
     stats(nullptr)
@@ -137,20 +137,7 @@ namespace gem5 {
       ADD_STAT(numStuckAtOne, statistics::units::Count::get(),
                "Number of stuck-at-1 faults injected"),
       ADD_STAT(numPermanentFaults, statistics::units::Count::get(),
-               "Total number of permanent faults injected"),
-      ADD_STAT(numPermanentReapplies, statistics::units::Count::get(),
-               "Permanent-fault re-applies by checkPermanent (D3: >1 proves "
-               "stuck persists across check periods, was 1 before fix)"),
-      ADD_STAT(numPermanentChecks, statistics::units::Count::get(),
-               "checkPermanent invocations (D3)"),
-      ADD_STAT(numEccCorrected, statistics::units::Count::get(),
-               "§4.2 secded: 1-bit faults corrected (byte reverted)"),
-      ADD_STAT(numDetectedContained, statistics::units::Count::get(),
-               "§4.2 secded: 2-bit faults detected+contained (poison)"),
-      ADD_STAT(numEccLogicMissed, statistics::units::Count::get(),
-               "§5.11 E mechanism: 1-bit errors MISSED by the faulty ECC corrector (escape)"),
-      ADD_STAT(numLatent, statistics::units::Count::get(),
-               "§4.2 secded: >=3-bit latent escapes")
+               "Total number of permanent faults injected")
     {
     }
 
@@ -164,7 +151,7 @@ namespace gem5 {
         return FaultType::Random;
     }
 
-    const char* 
+    const char*
     CHAOSMem::faultTypeToString(CHAOSMem::FaultType f) {
         switch (f) {
             case FaultType::BitFlip: return "bit_flip";
@@ -175,6 +162,68 @@ namespace gem5 {
         return "random";
     }
 
+    // §1.2 protection-aware (N1 TRM Table 9-1 PROXY, DRAM = secded). Map the
+    // protectionModel string; the real outcome ladder is in applyProtection
+    // keyed on popcount(mask). "none" (default) = raw escape, zero regression.
+    CHAOSMem::ProtectionOutcome
+    CHAOSMem::stringToProtectionModel(const std::string &s) {
+        if (s == "secded") return ProtectionOutcome::Latent;
+        return ProtectionOutcome::Raw;  // "none" / unknown -> raw
+    }
+
+    const char*
+    CHAOSMem::protectionOutcomeToString(CHAOSMem::ProtectionOutcome o) {
+        switch (o) {
+            case ProtectionOutcome::Raw: return "Raw";
+            case ProtectionOutcome::Corrected: return "Corrected";
+            case ProtectionOutcome::Latent: return "Latent";
+            case ProtectionOutcome::SilentEscape: return "SilentEscape";
+        }
+        return "Raw";
+    }
+
+    // §1.2 post-injection protection. DRAM = secded (Huawei DDR ECC). Acts on
+    // the mutated `data` byte BY REFERENCE before write-back, so an undo
+    // restores the original byte (== golden). popcount(mask) = bits flipped.
+    //   none   -> Raw (leave = escape). Default, zero regression.
+    //   secded -> 1-bit: undo the mutation (Corrected); 2-bit: poison-log +
+    //             leave (Latent — AbstractMemory backing store has no poison
+    //             bit, E3 proxy); >=3: SilentEscape.
+    CHAOSMem::ProtectionOutcome
+    CHAOSMem::applyProtection(uint8_t &data, uint8_t mask,
+                              uint8_t orig_byte, FaultType ft)
+    {
+        int bits = __builtin_popcount(mask);
+        ProtectionOutcome outcome = ProtectionOutcome::Raw;
+
+        if (protection_model == "none") {
+            outcome = ProtectionOutcome::Raw;  // leave = escape (default)
+        } else if (protection_model == "secded") {
+            if (bits == 1) {
+                // 1-bit: undo (restore the original byte before write-back).
+                data = orig_byte;
+                outcome = ProtectionOutcome::Corrected;
+            } else if (bits == 2) {
+                // 2-bit: poison-log + leave (Latent). No poison bit in the
+                // backing store -> E3 proxy; the corruption propagates as SDC
+                // if read, but we LOG what real-hw DDR SECDED would contain.
+                outcome = ProtectionOutcome::Latent;
+            } else {
+                outcome = ProtectionOutcome::SilentEscape;  // >=3-bit silent
+            }
+        } else {
+            outcome = ProtectionOutcome::Raw;  // unknown model -> raw
+        }
+        (void)ft;
+
+        if (write_log) {
+            *(log_stream->stream()) << "    protection: model=" << protection_model
+                << " bits=" << bits << " -> " << protectionOutcomeToString(outcome)
+                << std::endl;
+        }
+        return outcome;
+    }
+
     void 
     CHAOSMem::scheduleAttack(Tick time) {
         if (!attackEvent.scheduled()) {
@@ -182,7 +231,7 @@ namespace gem5 {
         }
     }
 
-    void 
+    void
     CHAOSMem::scheduleCheckPermanentFault(Tick time)
     {
         if (!periodicCheck.scheduled()) {
@@ -190,17 +239,60 @@ namespace gem5 {
         }
     }
 
-    unsigned char 
+    // §2.17 internal SECDED codec — a SIMPLIFIED 8-bit syndrome proxy over an
+    // 8-byte data word (NOT a full Hamming(72,64) matrix). honest E3: this
+    // models the SECDED *check/correct logic* being faulty, not cycle-exact
+    // DRAM ECC. syndrome = XOR of all data bytes (1-byte parity-like check).
+    uint8_t
+    CHAOSMem::secdedSyndrome(const uint8_t *data8)
+    {
+        uint8_t s = 0;
+        for (int i = 0; i < 8; i++) s ^= data8[i];
+        return s;
+    }
+
+    // §2.17 ecc_logic_fault: corrupt the syndrome bit (not the data), then run
+    // decode (recompute syndrome vs the stored — but here we model the FAULTY
+    // logic by XOR-ing the recomputed syndrome with xor_mask, simulating a
+    // miscorrection: the 'corrected' value flips the wrong bit -> a 1-bit data
+    // error becomes a 2-bit error after the faulty 'correction'). Returns true.
+    bool
+    CHAOSMem::applyEccLogicFault(uint8_t *data8, uint8_t xor_mask)
+    {
+        if (!data8) return false;
+        // Faulty SECDED: the syndrome (ECC logic) bit is flipped. A 1-bit data
+        // error would be 'corrected' using the WRONG syndrome -> flips a
+        // DIFFERENT bit (mis-correction: 1-bit -> 2-bit, undetectable as 2-bit
+        // if the faulty syndrome happens to also be valid for a 2-bit pattern).
+        // Model: flip a data bit guided by the faulty syndrome (xor_mask picks
+        // which data bit the faulty logic 'thinks' is wrong).
+        if (xor_mask == 0) return false;
+        // pick the lowest set bit of xor_mask as the mis-corrected position
+        int pos = __builtin_ctz(xor_mask) % 64;
+        data8[pos / 8] ^= (1 << (pos % 8));  // mis-correct: flip a data bit
+        if (write_log) {
+            *(log_stream->stream()) << "    protection: §2.17 ecc_logic_fault "
+                << "mis-corrected data bit " << pos
+                << " (syndrome logic faulty -> 1-bit err -> wrong-bit fix)\n";
+        }
+        return true;
+    }
+
+    unsigned char
     CHAOSMem::generateRandomMask(std::mt19937 &rng, int bits_to_change, int len)
     {
-        unsigned char mask = 0;
-        std::uniform_int_distribution<int> bitDist(0, len-1);
-
-        for (int i = 0; i < bits_to_change; i++) {
-            // G1/G4: unsigned shift (1U <<), no signed-shift UB for bit>=31.
-            mask |= (1U << bitDist(rng));
-        }
-        return mask;
+        // v1.1 Phase 8.3 (design doc §1.2 multi-bit ECC ladder): generated
+        // masks are now ADJACENT (contiguous n-bit burst at a random start),
+        // matching the physical MBU model (adjacent-cell upset). Independent
+        // random picks made popcount(mask)==bits_to_change improbable, so
+        // applyProtection()'s 2-bit (Latent) and >=3-bit (SilentEscape)
+        // branches never fired deterministically. popcount == bits_to_change
+        // exactly now. G1/G4: unsigned shifts only.
+        if (bits_to_change <= 0) return 0;
+        if (bits_to_change >= len) return (unsigned char)((1U << len) - 1);
+        std::uniform_int_distribution<int> startDist(0, len - bits_to_change);
+        int start = startDist(rng);
+        return (unsigned char)(((1U << bits_to_change) - 1) << start);
     }
 
     void 
@@ -218,20 +310,94 @@ namespace gem5 {
         std::uniform_int_distribution<Addr> dist(target_start, target_end);
         Addr target_addr = dist(rng);
 
-        // §A.2 addr_map_sub (F5): redirect to another legal address.
-        // Insertion point verified: between target_addr assignment (line
-        // 211) and the Request construction — rewrite in place.
-        if (addr_mode == "addr_map_sub") {
-            Addr redirected = target_addr ^ addr_xor_mask;
-            if (write_log) {
-                *(log_stream->stream())
-                    << "Tick: " << curTick()
-                    << ", Site: mem_addr_map_sub (F5)"
-                    << ", OrigAddr: 0x" << std::hex << target_addr
-                    << ", RedirectedAddr: 0x" << redirected << std::dec
-                    << std::endl;
+        // §2.17 addr_map_sub (F5, Phase 4.6): displaced WRITE — the PA->DRAM
+        // mapping error sends this write to a WRONG (but legal) address:
+        // read 8 bytes at target, write them at another legal address.
+        // Consumers of the ORIGIN address later read stale bytes; consumers
+        // of the WRONG address read displaced data. Bypasses all cache tags
+        // (direct backing-store access). E3 proxy: no channel/rank/bank
+        // geometry — 'legal coordinate' = another address in [start,end].
+        if (addr_map_sub) {
+            try {
+                // pick a wrong address at least 64B away (different cache
+                // line, so the displaced write isn't instantly coherent)
+                Addr wrong_addr;
+                do {
+                    wrong_addr = dist(rng);
+                } while (target_addr / 64 == wrong_addr / 64);
+                uint8_t data8[8];
+                RequestPtr rreq = std::make_shared<Request>(
+                    target_addr, 8, 0, 0);
+                PacketPtr rp = new Packet(rreq, MemCmd::ReadReq);
+                rp->dataStatic(data8);
+                memory->access(rp);
+                RequestPtr wreq = std::make_shared<Request>(
+                    wrong_addr, 8, 0, 0);
+                PacketPtr wp = new Packet(wreq, MemCmd::WriteReq);
+                wp->dataStatic(data8);
+                memory->access(wp);
+                ++faults_injected_count;
+                if (write_log) {
+                    *(log_stream->stream()) << "Tick: " << curTick()
+                        << ", origin addr: " << target_addr
+                        << ", wrong addr: " << wrong_addr
+                        << ", mode=addr_map_sub (displaced 8B write)"
+                        << ", faults_injected: " << faults_injected_count
+                        << std::endl;
+                }
+                delete rp; delete wp;
+            } catch (const std::exception &e) {
+                if (write_log)
+                    *(log_stream->stream()) << "Error: addr_map_sub "
+                                            << e.what() << std::endl;
             }
-            target_addr = redirected;
+            if (max_faults != 0 && faults_injected_count >= max_faults) return;
+            unsigned dist_cycles = inter_fault_tick_dist(rng);
+            if (dist_cycles < 1) dist_cycles = 1;
+            Tick next = curTick() + dist_cycles * tick_to_clock_ratio;
+            if (next <= last_tick * tick_to_clock_ratio || last_tick == 0) scheduleAttack(next);
+            return;
+        }
+
+        // §2.17 ecc_logic_fault: corrupt the in-CHAOSMem SECDED syndrome (not
+        // the data byte) -> mis-correction / missed-detection. Uses an 8-byte
+        // data word; the fault is applied to the (recomputed) syndrome bit,
+        // causing the SECDED logic to mis-correct a 1-bit data error to a
+        // different bit. Honest E3: simplified syndrome, not full Hamming.
+        if (ecc_logic_fault) {
+            try {
+                uint8_t data8[8];
+                RequestPtr req8 = std::make_shared<Request>(target_addr, 8, 0, 0);
+                PacketPtr rp = new Packet(req8, MemCmd::ReadReq);
+                rp->dataStatic(data8);
+                memory->access(rp);
+                uint8_t synd = secdedSyndrome(data8);
+                uint8_t xor_mask = (fault_mask != 0) ? fault_mask : (1 << (rng() % 8));
+                // inject a 1-bit data error, then run the FAULTY SECDED
+                // (syndrome corrupted by xor_mask) -> mis-correct.
+                data8[rng() % 8] ^= (1 << (rng() % 8));  // 1-bit data error
+                applyEccLogicFault(data8, xor_mask ^ synd);  // faulty syndrome
+                PacketPtr wp = new Packet(req8, MemCmd::WriteReq);
+                wp->dataStatic(data8);
+                memory->access(wp);
+                ++faults_injected_count;
+                if (write_log) {
+                    *(log_stream->stream()) << "Tick: " << curTick()
+                        << ", target addr: " << target_addr
+                        << ", mode=ecc_logic_fault (8-byte word, mis-correct)"
+                        << ", faults_injected: " << faults_injected_count
+                        << std::endl;
+                }
+                delete rp; delete wp;
+            } catch (const std::exception &e) {
+                if (write_log) *(log_stream->stream()) << "Error: ecc_logic " << e.what() << std::endl;
+            }
+            if (max_faults != 0 && faults_injected_count >= max_faults) return;
+            unsigned dist_cycles = inter_fault_tick_dist(rng);
+            if (dist_cycles < 1) dist_cycles = 1;
+            Tick next = curTick() + dist_cycles * tick_to_clock_ratio;
+            if (next <= last_tick * tick_to_clock_ratio || last_tick == 0) scheduleAttack(next);
+            return;
         }
 
         try {
@@ -275,58 +441,14 @@ namespace gem5 {
                     break;
             }
 
+            // §1.2 protection-aware handling (DRAM = secded, N1 TRM Table 9-1
+            // PROXY). Runs BEFORE write-back so an undo (1-bit Corrected)
+            // restores the original byte -> write stores clean data (== golden).
+            // Default protection_model="none" = Raw (no-op, zero regression).
+            applyProtection(data, mask, old_value, chosen_fault_type_enum);
+
             PacketPtr write_pkt = new Packet(req, MemCmd::WriteReq);
             write_pkt->dataStatic(&data);
-
-            // §4.2 protectionModel (DRAM=secded proxy): post-inject ECC.
-            // 1-bit -> corrected (revert to old_value, skip the write);
-            // 2-bit -> detected+contained (poison: leave dirty, mark);
-            // >=3-bit -> latent escape (leave dirty).
-            // §5.11 E mechanism (ecc_logic_fault): the ECC LOGIC ITSELF is
-            // faulty — a 1-bit error that SECDED would correct is MISSED
-            // (the corrector output path is dead), so it propagates as if
-            // unprotected. Models mechanism E of the §8.1 escape
-            // decomposition: the protection mechanism failing is worse
-            // than no protection (false confidence).
-            if (protection_model == "secded" || protection_model == "ecc_logic_fault") {
-                int bits = __builtin_popcount((unsigned)mask);
-                if (protection_model == "ecc_logic_fault" && bits == 1) {
-                    stats->numEccLogicMissed++;
-                    if (write_log) {
-                        *(log_stream->stream())
-                            << "  ProtectionModel=ecc_logic_fault bits=1 -> "
-                            "EccLogicFault: Missed (1-bit error NOT corrected "
-                            "— the corrector logic is dead; escapes)"
-                            << std::endl;
-                    }
-                    // NO revert: the 1-bit error escapes (mechanism E).
-                } else if (bits == 1) {
-                    stats->numEccCorrected++;
-                    if (write_log) {
-                        *(log_stream->stream())
-                            << "  ProtectionModel=secded bits=1 -> "
-                            "EccCorrected (byte reverted)" << std::endl;
-                    }
-                    data = old_value;  // revert: ECC corrected
-                    // fall through to write (writes the ORIGINAL back —
-                    // net effect: no corruption), then count as injected.
-                } else if (bits == 2) {
-                    stats->numDetectedContained++;
-                    if (write_log) {
-                        *(log_stream->stream())
-                            << "  ProtectionModel=secded bits=2 -> "
-                            "Poisoned: DetectedContained" << std::endl;
-                    }
-                    // leave dirty (poison propagates)
-                } else {
-                    stats->numLatent++;
-                    if (write_log) {
-                        *(log_stream->stream())
-                            << "  ProtectionModel=" << protection_model
-                            << " bits>=3 -> Latent (escape)" << std::endl;
-                    }
-                }
-            }
 
             memory->access(write_pkt);
             stats->numFaultsInjected++;
@@ -383,7 +505,6 @@ namespace gem5 {
 
     void CHAOSMem::checkPermanent()
     {
-        if (stats) stats->numPermanentChecks++;
         for (auto &entry : permanent_faults) {
             if (!entry.second.update)
                 continue;
@@ -414,14 +535,7 @@ namespace gem5 {
                 write_pkt->dataStatic(&data);
 
                 memory->access(write_pkt);
-                if (stats) stats->numPermanentReapplies++;
-                // D3 fix: do NOT set update=false here. The previous code
-                // disabled re-injection after the FIRST checkPermanent pass,
-                // so a stuck-at fault vanished if a later write overwrote the
-                // target byte between checks — violating G2 (stuck persists
-                // across overwrites, same as CHAOSPhysReg's write-path
-                // setStuckTarget). checkPermanent reschedules itself, so
-                // leaving update=true re-applies the mask every period.
+                entry.second.update = false;
 
                 delete read_pkt;
                 delete write_pkt;
