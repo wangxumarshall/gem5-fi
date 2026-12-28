@@ -1,3 +1,11 @@
+# midterm-check · ARM O3 十三个微架构单元
+
+[中期检查说明与运行示例](CHAOS/gem5/midterm/README.md) · [来源提交](CHAOS/gem5/midterm/sources.json)
+
+以下保留 main 的项目背景，原文的注入器数量与本次按分支统计的单元数量口径不同。
+
+---
+
 # arm64 sdc gem5-fi
 
 
