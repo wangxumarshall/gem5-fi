@@ -741,6 +741,20 @@ CHAOSIDUFI::noteCommitRetire(const o3::DynInst *inst)
         std::ostringstream ee;
         ee << "\"eligible_ordinal\":" << er->second.second
            << ",\"retired\":true";
+        // Record the committed register values for the eligible dynamic
+        // instance in BOTH count-only and injected runs. This lets the
+        // control run prove the architectural value of the same ordinal/seq
+        // without relying on the injected run's own retire event.
+        appendRegs(inst, ee);
+        for (int i = 0; i < inst->numDestRegs(); ++i) {
+            PhysRegIdPtr dest = inst->renamedDestIdx(i);
+            if (dest && dest->classValue() == IntRegClass) {
+                ee << ",\"dst" << i << "_value\":"
+                   << o3cpu->physRegFile().getReg(dest);
+            } else if (dest) {
+                ee << ",\"dst" << i << "_value\":\"UNOBSERVED_NON_INT\"";
+            }
+        }
         emit("eligible_retired", er->second.first,
              inst->pcState().instAddr(), inst->seqNum,
              (uint32_t)inst->staticInst->getEMI(), ee.str());
