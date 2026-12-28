@@ -397,6 +397,18 @@ class MMUPropagation : public SimObject
         "is_fetch", "is_write", "isv", "delivery_target",
         "faulting_inst_squashed", "faulting_inst_squash_event_id",
         "masked_reason",
+        // [M08 result-consumption] Explicit separation between corrupted
+        // request-result propagation and corrupted descriptor/state
+        // consumption. `result_corrupted` marks the result/request event
+        // itself; `result_consumed` is set only when the exact corrupted
+        // result reached a real downstream response. Architectural commit
+        // is distinct from merely having any fault-tagged commit event.
+        "result_corrupted", "result_consumed",
+        "result_consumed_event_id", "corrupted_result_event_id",
+        "clean_retry_event_id", "architectural_commit",
+        "architectural_commit_event_id", "origin_commit_event_id",
+        "consumer_commit_event_id", "result_consumer_count",
+        "result_consumer_event_id",
         // [W5X3-OBS-0222] LSQ translation-lifecycle terminal evidence
         // (M07-C02-T01/T02 squash-discard chain). released = LSQ entry already
         // freed when squashTranslation() runs; decision = continue_normal vs
@@ -1643,6 +1655,16 @@ class MMUPropagation : public SimObject
         uint64_t resp_event = 0;
         uint64_t wb_event = 0;
         uint64_t result_event = 0;
+        // [M08 result-consumption] Attempt-local identity. A translation may
+        // be retried; only the result/request whose PA equals the corrupted
+        // activation PA is eligible to be consumed as the fault result.
+        bool result_has_pa = false;
+        Addr result_pa = 0;
+        bool result_corrupted = false;
+        bool req_has_pa = false;
+        Addr req_pa = 0;
+        bool req_from_corrupted_result = false;
+        bool wb_from_corrupted_result = false;
         uint64_t attempt = 0;
         // [MMU-TRACE v2] Injected-fault chain id (ptag) once this
         // translation becomes a fault-chain member; 0 for fault-free
@@ -1735,6 +1757,22 @@ class MMUPropagation : public SimObject
     uint64_t mmu_fault_state_consumed_event = 0;
     uint64_t mmu_fault_result_propagated_event = 0;
     uint64_t mmu_fault_exception_delivery_event = 0;
+    // [M08 request-PA result consumption] Only set for activations at
+    // mmu_translate_set_paddr. Tracks the exact corrupted PA and whether a
+    // downstream response consumed that result (not a clean retry).
+    bool mmu_fault_result_is_request_pa = false;
+    bool mmu_fault_has_corrupted_pa = false;
+    Addr mmu_fault_corrupted_pa = 0;
+    uint64_t mmu_fault_corrupted_result_event = 0;
+    uint64_t mmu_fault_clean_retry_event = 0;
+    bool mmu_fault_result_consumed = false;
+    uint64_t mmu_fault_result_consumed_event = 0;
+    uint64_t mmu_fault_origin_commit_event = 0;
+    uint64_t mmu_fault_consumer_commit_event = 0;
+    uint64_t mmu_fault_arch_commit_event = 0;
+    uint64_t mmu_fault_result_consumer_count = 0;
+    uint64_t mmu_fault_result_consumer_event = 0;
+    std::set<uint64_t> mmu_fault_result_consumer_seqs;
     uint64_t mmu_fault_origin_seq = 0;
     std::string mmu_fault_exception_class;
     std::string mmu_fault_delivery_target;

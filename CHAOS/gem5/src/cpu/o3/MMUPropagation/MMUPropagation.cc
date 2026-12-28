@@ -3931,6 +3931,11 @@ namespace gem5
              << ";noncacheable=" << (noncacheable ? 1 : 0)
              << ";xn=" << (xn ? 1 : 0)
              << ";ap=" << (unsigned)ap;
+        const bool request_pa_mode = mmu_fault_result_is_request_pa &&
+            it->second.fault_ptag == mmu_fault_ptag &&
+            mmu_fault_has_corrupted_pa;
+        const bool corrupted_result = request_pa_mode && has_pa &&
+            pa == mmu_fault_corrupted_pa;
         std::vector<std::pair<std::string, std::string>> kv = {
             {"fault_id", std::to_string(it->second.fault_ptag)},
             {"translation_id", std::to_string(tid)},
@@ -3939,6 +3944,7 @@ namespace gem5
             {"request_id", std::to_string(seq)},
             {"va", mmuHex(va)},
             {"fault_status", fault ? fault : "NoFault"},
+            {"result_corrupted", corrupted_result ? "1" : "0"},
             {"memory_attribute", attr.str()},
             {"pfn", mmuHex(pfn)},
             {"page_size_n", std::to_string(n)},
@@ -3954,9 +3960,29 @@ namespace gem5
             kv.push_back({"pa", mmuHex(pa)});
         mmuSetParent(kv, it->second.last_event);
         const uint64_t eid = notePropEvt("translation_result", kv);
-        mmu_txn[tid].last_event = eid;
-        mmu_txn[tid].result_event = eid;
-        if (it->second.fault_ptag && it->second.fault_ptag == mmu_fault_ptag) {
+        MmuTxnInfo &txn = mmu_txn[tid];
+        txn.last_event = eid;
+        txn.result_event = eid;
+        if (request_pa_mode) {
+            txn.result_has_pa = has_pa;
+            txn.result_pa = has_pa ? pa : 0;
+            txn.result_corrupted = corrupted_result;
+            // A retranslation starts a fresh request attempt.
+            txn.req_from_corrupted_result = false;
+            txn.wb_from_corrupted_result = false;
+            if (corrupted_result) {
+                mmu_fault_corrupted_result_event = eid;
+            } else if (mmu_fault_corrupted_result_event &&
+                    !mmu_fault_result_consumed) {
+                // Same transaction/request produced a clean retry after the
+                // corrupted result. The corrupted PA was superseded before
+                // any downstream response consumed it.
+                mmu_fault_clean_retry_event = eid;
+            }
+            mmu_fault_result_event = eid;
+            mmu_fault_result_pa = has_pa ? pa : 0;
+        } else if (it->second.fault_ptag &&
+                it->second.fault_ptag == mmu_fault_ptag) {
             mmu_fault_result_event = eid;
             mmu_fault_result_pa = has_pa ? pa : 0;
         }
@@ -3985,6 +4011,11 @@ namespace gem5
         const auto it = mmu_txn.find(tid);
         if (it == mmu_txn.end())
             return;
+        const bool request_pa_mode = mmu_fault_result_is_request_pa &&
+            it->second.fault_ptag == mmu_fault_ptag;
+        const bool corrupted_request = request_pa_mode &&
+            it->second.result_corrupted && it->second.result_has_pa &&
+            has_pa && pa == it->second.result_pa;
         std::vector<std::pair<std::string, std::string>> kv = {
             {"fault_id", std::to_string(it->second.fault_ptag)},
             {"translation_id", std::to_string(tid)},
@@ -3992,6 +4023,7 @@ namespace gem5
             {"dyn_inst_seq", std::to_string(seq)},
             {"request_id", std::to_string(seq)},
             {"va", mmuHex(va)},
+            {"result_corrupted", corrupted_request ? "1" : "0"},
             {"mode", is_fetch ? "Execute" : (mode ? mode : "Unknown")},
             {"regime", mmuRegimeName(it->second.regime)},
             {"security_state", mmuSecurityStateName(it->second.ss)},
@@ -4001,8 +4033,12 @@ namespace gem5
             kv.push_back({"pa", mmuHex(pa)});
         mmuSetParent(kv, it->second.last_event);
         const uint64_t eid = notePropEvt("lsu_request", kv);
-        mmu_txn[tid].last_event = eid;
-        mmu_txn[tid].req_event = eid;
+        MmuTxnInfo &txn = mmu_txn[tid];
+        txn.last_event = eid;
+        txn.req_event = eid;
+        txn.req_has_pa = has_pa;
+        txn.req_pa = has_pa ? pa : 0;
+        txn.req_from_corrupted_result = corrupted_request;
         // [W5X3-OBS-0202c] A fetch Request (no inst seq) leaves the MMU with
         // the open synthetic transaction. Register the translation_id under
         // the REAL Request object identity so Fetch::finishTranslation can
@@ -4199,6 +4235,11 @@ namespace gem5
         if (it == mmu_txn.end())
             return;
         const uint64_t rid = ++next_mmu_response_id;
+        const bool consumed_result = mmu_fault_result_is_request_pa &&
+            it->second.fault_ptag == mmu_fault_ptag &&
+            it->second.req_from_corrupted_result && it->second.req_has_pa &&
+            pkt->getAddr() == it->second.req_pa &&
+            pkt->getAddr() == mmu_fault_corrupted_pa;
         std::vector<std::pair<std::string, std::string>> kv = {
             {"fault_id", std::to_string(it->second.fault_ptag)},
             {"response_id", std::to_string(rid)},
@@ -4208,6 +4249,7 @@ namespace gem5
             {"request_id", std::to_string(seq)},
             {"va", mmuHex(va)},
             {"pa", mmuHex(pkt->getAddr())},
+            {"result_consumed", consumed_result ? "1" : "0"},
             {"corr", CORR_NONE},
         };
         if (pkt->hasData() && pkt->getPtr<uint8_t>() != nullptr) {
@@ -4220,8 +4262,17 @@ namespace gem5
         const uint64_t eid = notePropEvt("memory_response", kv);
         mmu_txn[tid].last_event = eid;
         mmu_txn[tid].resp_event = eid;
-        if (it->second.fault_ptag && it->second.fault_ptag == mmu_fault_ptag)
+        if (it->second.fault_ptag && it->second.fault_ptag == mmu_fault_ptag) {
             mmu_fault_response_event = eid;
+            if (consumed_result) {
+                // Real result consumption: the request whose PA came from the
+                // corrupted translation_result actually received its memory
+                // response with that same PA. A clean retry never sets this.
+                mmu_fault_result_consumed = true;
+                if (!mmu_fault_result_consumed_event)
+                    mmu_fault_result_consumed_event = eid;
+            }
+        }
     }
 
     void
@@ -4252,6 +4303,10 @@ namespace gem5
                   << phys->index();
         }
         mmu_traced_dests[seq] = own;
+        const bool consumed_result = mmu_fault_result_is_request_pa &&
+            it->second.fault_ptag == mmu_fault_ptag &&
+            it->second.req_from_corrupted_result &&
+            mmu_fault_result_consumed;
         std::vector<std::pair<std::string, std::string>> kv = {
             {"fault_id", std::to_string(it->second.fault_ptag)},
             {"translation_id", std::to_string(tid)},
@@ -4259,6 +4314,7 @@ namespace gem5
             {"dyn_inst_seq", std::to_string(seq)},
             {"request_id", std::to_string(seq)},
             {"fault_status", "NoFault"},
+            {"result_consumed", consumed_result ? "1" : "0"},
             {"field", dests.str()},
             {"corr", CORR_NONE},
         };
@@ -4266,8 +4322,10 @@ namespace gem5
             ? it->second.resp_event : it->second.last_event;
         mmuSetParent(kv, parent);
         const uint64_t eid = notePropEvt("rf_writeback", kv);
-        mmu_txn[tid].last_event = eid;
-        mmu_txn[tid].wb_event = eid;
+        MmuTxnInfo &txn = mmu_txn[tid];
+        txn.last_event = eid;
+        txn.wb_event = eid;
+        txn.wb_from_corrupted_result = consumed_result;
         if (it->second.fault_ptag && it->second.fault_ptag == mmu_fault_ptag)
             mmu_fault_wb_event = eid;
     }
@@ -4286,6 +4344,7 @@ namespace gem5
         uint64_t consumer_of = 0;
         uint64_t consumer_parent = 0;
         uint64_t consumer_ptag = 0;
+        bool consumer_result_used = false;
         for (int i = 0; i < (int)inst->numSrcRegs(); ++i) {
             const PhysRegIdPtr phys = inst->renamedSrcIdx(i);
             if (!phys)
@@ -4301,7 +4360,18 @@ namespace gem5
                 if (pit != mmu_txn.end()) {
                     consumer_parent = pit->second.wb_event
                         ? pit->second.wb_event : pit->second.last_event;
-                    consumer_ptag = pit->second.fault_ptag;
+                    const bool request_pa_mode =
+                        mmu_fault_result_is_request_pa &&
+                        pit->second.fault_ptag == mmu_fault_ptag;
+                    // For request-PA faults, a consumer only belongs to the
+                    // fault chain if its producer actually consumed the
+                    // corrupted result (not a clean retry). Other models keep
+                    // the original ptag behavior.
+                    consumer_result_used = !request_pa_mode ||
+                        (mmu_fault_result_consumed &&
+                         pit->second.wb_from_corrupted_result);
+                    consumer_ptag = consumer_result_used
+                        ? pit->second.fault_ptag : 0;
                 }
             }
             break;
@@ -4318,6 +4388,9 @@ namespace gem5
                 {"commit_seq", std::to_string(commit_seq)},
                 {"commit_status", "committed"},
                 {"squash_status", "none"},
+                {"result_consumed",
+                    (consumer_ptag && consumer_ptag == mmu_fault_ptag &&
+                     consumer_result_used) ? "1" : "0"},
                 {"field", "consumer_of=" + std::to_string(consumer_of)},
                 {"corr", CORR_NONE},
             };
@@ -4325,8 +4398,16 @@ namespace gem5
                 kv.push_back({"pc", mmuHex(inst->pcState().instAddr())});
             mmuSetParent(kv, consumer_parent);
             const uint64_t ceid = notePropEvt("consumer", kv);
-            if (consumer_ptag && consumer_ptag == mmu_fault_ptag)
+            if (consumer_ptag && consumer_ptag == mmu_fault_ptag) {
                 mmu_fault_consumer_event = ceid;
+                if (mmu_fault_result_is_request_pa &&
+                        consumer_result_used) {
+                    if (mmu_fault_result_consumer_seqs.insert(seq).second)
+                        ++mmu_fault_result_consumer_count;
+                    if (!mmu_fault_result_consumer_event)
+                        mmu_fault_result_consumer_event = ceid;
+                }
+            }
             mmu_consumer_seqs.insert(seq);
             // Bounded consumer observation: the first committed consumer of
             // a traced load's destination consumes the ownership entry, so a
@@ -4344,6 +4425,7 @@ namespace gem5
         uint64_t parent = consumer_parent;
         uint64_t tid = 0;
         uint64_t commit_ptag = consumer_ptag;
+        bool origin_result_used = false;
         if (is_traced) {
             tid = mmuTxnForSeq(seq);
             if (tid) {
@@ -4352,10 +4434,20 @@ namespace gem5
                 if (it != mmu_txn.end()) {
                     parent = it->second.wb_event
                         ? it->second.wb_event : it->second.last_event;
-                    commit_ptag = it->second.fault_ptag;
+                    const bool request_pa_mode =
+                        mmu_fault_result_is_request_pa &&
+                        it->second.fault_ptag == mmu_fault_ptag;
+                    origin_result_used = !request_pa_mode ||
+                        (mmu_fault_result_consumed &&
+                         it->second.wb_from_corrupted_result);
+                    commit_ptag = origin_result_used
+                        ? it->second.fault_ptag : 0;
                 }
             }
         }
+        const bool commit_result_used =
+            commit_ptag && commit_ptag == mmu_fault_ptag &&
+            (is_traced ? origin_result_used : consumer_result_used);
         std::vector<std::pair<std::string, std::string>> kv = {
             {"fault_id", std::to_string(commit_ptag)},
             {"translation_id", std::to_string(tid)},
@@ -4364,6 +4456,7 @@ namespace gem5
             {"commit_seq", std::to_string(commit_seq)},
             {"commit_status", "committed"},
             {"squash_status", "none"},
+            {"result_consumed", commit_result_used ? "1" : "0"},
             {"corr", CORR_NONE},
         };
         if (inst->pcState().instAddr())
@@ -4372,8 +4465,21 @@ namespace gem5
         const uint64_t eid = notePropEvt("commit", kv);
         if (tid)
             mmu_txn[tid].last_event = eid;
-        if (commit_ptag && commit_ptag == mmu_fault_ptag)
+        if (is_traced && seq == mmu_fault_origin_seq &&
+                mmu_fault_origin_commit_event == 0) {
+            mmu_fault_origin_commit_event = eid;
+        }
+        if (commit_ptag && commit_ptag == mmu_fault_ptag) {
             mmu_fault_commit_event = eid;
+            if (is_traced && seq == mmu_fault_origin_seq) {
+                if (mmu_fault_result_is_request_pa &&
+                        origin_result_used && mmu_fault_result_consumed) {
+                    mmu_fault_arch_commit_event = eid;
+                }
+            } else if (consumer_of) {
+                mmu_fault_consumer_commit_event = eid;
+            }
+        }
     }
 
     void
@@ -4857,12 +4963,45 @@ namespace gem5
         mmu_fault_delivery_target.clear();
         mmu_fault_inst_squashed = false;
         mmu_fault_inst_squash_event = 0;
+        // [M08 request-PA result consumption] Reset result-path evidence.
+        // Only the final request-PA rewrite uses this mode; M01-M07 keep
+        // their existing state-propagated summary semantics untouched.
+        mmu_fault_result_is_request_pa =
+            model && strcmp(model, "M08") == 0 && site &&
+            strcmp(site, "mmu_translate_set_paddr") == 0;
+        mmu_fault_has_corrupted_pa = false;
+        mmu_fault_corrupted_pa = 0;
+        mmu_fault_corrupted_result_event = 0;
+        mmu_fault_clean_retry_event = 0;
+        mmu_fault_result_consumed = false;
+        mmu_fault_result_consumed_event = 0;
+        mmu_fault_origin_commit_event = 0;
+        mmu_fault_consumer_commit_event = 0;
+        mmu_fault_arch_commit_event = 0;
+        mmu_fault_result_consumer_count = 0;
+        mmu_fault_result_consumer_event = 0;
+        mmu_fault_result_consumer_seqs.clear();
+        if (mmu_fault_result_is_request_pa) {
+            for (const auto &p : extra) {
+                if (p.first == "new_pa" && !p.second.empty()) {
+                    mmu_fault_corrupted_pa =
+                        strtoull(p.second.c_str(), nullptr, 0);
+                    mmu_fault_has_corrupted_pa = true;
+                    break;
+                }
+            }
+        }
 
         uint64_t parent = 0;
         if (tid) {
-            const auto it = mmu_txn.find(tid);
+            auto it = mmu_txn.find(tid);
             if (it != mmu_txn.end()) {
                 it->second.fault_ptag = mmu_fault_ptag;
+                // A previous clean attempt of the same transaction must not
+                // be mistaken for the corrupted result.
+                it->second.result_corrupted = false;
+                it->second.req_from_corrupted_result = false;
+                it->second.wb_from_corrupted_result = false;
                 parent = it->second.last_event;
             }
         }
@@ -5917,18 +6056,36 @@ namespace gem5
             const bool mmu_state_consumed =
                 mmu_fault_state_consumed_event != 0 ||
                 mmu_entry_fault_consume_count != 0;
+            // [M08 request-PA result consumption] State consumption (M06
+            // descriptor or M04/M05 entry lineage) and REQUEST-RESULT
+            // consumption are separate facts. The latter is set only when
+            // the exact corrupted PA produced a real downstream response.
+            const bool mmu_result_consumed =
+                mmu_fault_result_is_request_pa && mmu_fault_result_consumed;
+            const bool mmu_consumed = mmu_state_consumed || mmu_result_consumed;
+            const bool mmu_arch_commit = mmu_fault_arch_commit_event != 0;
+            // Existing M06 Arm-fault-object propagation keeps its original
+            // witness. For an M08 request-PA fault, propagation requires the
+            // consumed corrupted result to reach architectural commit.
             const bool mmu_result_propagated =
-                mmu_fault_result_propagated_event != 0;
+                mmu_fault_result_propagated_event != 0 ||
+                (mmu_result_consumed && mmu_arch_commit);
             const bool mmu_exception_delivered =
                 mmu_fault_exception_delivery_event != 0;
+            const uint64_t mmu_consumer_count =
+                mmu_entry_fault_consume_count +
+                mmu_fault_result_consumer_count;
             // [W5X3-OBS-0202c] Explicit masking-mechanism classification for
             // the "activated but not consumed" terminal (M05-C03, M07-C02).
             // Distinguishes a real downstream denial / squash / in-flight
             // boundary from a silent absence, so the offline chain checker
             // can name the mechanism instead of "no commit observed".
             std::string masked_reason;
-            if (mmu_state_consumed)
+            if (mmu_consumed)
                 masked_reason = "consumed";
+            else if (mmu_fault_result_is_request_pa &&
+                     mmu_fault_clean_retry_event)
+                masked_reason = "clean_retry_overwrote_fault_result";
             else if (mmu_fault_inst_squashed)
                 masked_reason = "faulting_inst_squashed";
             else if (mmu_exception_delivered)
@@ -5958,18 +6115,35 @@ namespace gem5
                 {"result_event_id",
                     std::to_string(mmu_fault_result_event)},
                 {"result_pa", mmuHex(mmu_fault_result_pa)},
+                {"corrupted_result_event_id",
+                    std::to_string(mmu_fault_corrupted_result_event)},
+                {"clean_retry_event_id",
+                    std::to_string(mmu_fault_clean_retry_event)},
+                {"result_consumed_event_id",
+                    std::to_string(mmu_fault_result_consumed_event)},
                 {"response_event_id",
                     std::to_string(mmu_fault_response_event)},
                 {"writeback_event_id",
                     std::to_string(mmu_fault_wb_event)},
                 {"commit_event_id",
                     std::to_string(mmu_fault_commit_event)},
-                {"consumer_count",
-                    std::to_string(mmu_entry_fault_consume_count)},
+                {"origin_commit_event_id",
+                    std::to_string(mmu_fault_origin_commit_event)},
+                {"consumer_commit_event_id",
+                    std::to_string(mmu_fault_consumer_commit_event)},
+                {"consumer_count", std::to_string(mmu_consumer_count)},
+                {"result_consumer_count",
+                    std::to_string(mmu_fault_result_consumer_count)},
+                {"result_consumer_event_id",
+                    std::to_string(mmu_fault_result_consumer_event)},
                 // [M06] Separate consumed-state / propagated-result /
                 // delivered-exception evidence.
                 {"state_consumed", mmu_state_consumed ? "1" : "0"},
+                {"result_consumed", mmu_result_consumed ? "1" : "0"},
                 {"result_propagated", mmu_result_propagated ? "1" : "0"},
+                {"architectural_commit", mmu_arch_commit ? "1" : "0"},
+                {"architectural_commit_event_id",
+                    std::to_string(mmu_fault_arch_commit_event)},
                 {"exception_delivered",
                     mmu_exception_delivered ? "1" : "0"},
                 {"fault_state_consumed_event_id",
@@ -5986,10 +6160,10 @@ namespace gem5
                     mmu_fault_inst_squashed ? "1" : "0"},
                 {"faulting_inst_squash_event_id",
                     std::to_string(mmu_fault_inst_squash_event)},
-                {"consumed", mmu_state_consumed ? "1" : "0"},
+                {"consumed", mmu_consumed ? "1" : "0"},
                 {"masked_reason", masked_reason},
-                {"outcome", mmu_state_consumed ? "activated_consumed"
-                                               : "activated_not_consumed"},
+                {"outcome", mmu_consumed ? "activated_consumed"
+                                         : "activated_not_consumed"},
                 {"corr", CORR_NONE},
             });
         }
