@@ -32,6 +32,8 @@ python3 midterm/run.py --cmd "$work/probe" --out "$work/fault" --unit IDU --mode
 
 `--params` 接受 JSON 对象。环境变量型单元使用去掉前缀的名称，例如 RF_WB 的 `'{"PRODUCER_PC":"0x400118"}'`。SimObject 型单元直接使用参数名，例如 LSU 的 `'{"byteOffset":0,"faultMask":1}'`。已由公共选项设置的参数不可重复指定。请用当前 ELF 的符号地址替换示例值。
 
+`smoke.py` 在 IDU 注入前读取 `IDU-control/events.jsonl` 中首个 `eligible_retired`，自动选择能够实际提交的动态实例，并对比控制组与注入组的 `dst0_value`。传入 `--special` 时另跑 `IDU-ord1-masked` 与 `mmu-final-ord1-masked` 两个补充案例，保留原先 ordinal=1 由推测执行或干净重试掩盖故障的对照证据。MMU 汇总新增 `result_consumed`、`architectural_commit`、`corrupted_result_event_id`、`clean_retry_event_id` 等字段；判定只跟踪与损坏 PA 匹配的真实翻译/请求/响应/提交链，不把存在 `fault_id` 或 `commit` 事件本身当作传播。
+
 ## 单元与实现
 
 下表路径相对 `src/`。每行列出一条便于检查的路径，源码包含同一单元的其他模型。
