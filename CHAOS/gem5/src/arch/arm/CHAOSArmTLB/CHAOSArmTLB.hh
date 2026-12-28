@@ -11,7 +11,7 @@
 #include "base/output.hh"
 #include "base/statistics.hh"
 #include "base/types.hh"
-#include "cpu/o3/chaos_lsu_trigger.hh"   // [R4-5.9] walk_pairing trigger tier
+#include "arch/arm/CHAOSArmTLB/chaos_mmu_trigger.hh"   // [R4-5.9] walk_pairing trigger tier
 #include "params/CHAOSArmTLB.hh"
 #include "sim/sim_object.hh"
 
@@ -161,7 +161,7 @@ class CHAOSArmTLB : public SimObject
     void lookupTierBookAttempt();
     bool lookupTierFires(bool is_hit);
     // [R6-F0FUNNEL] Exit-time authoritative funnel summary for the F0 legacy
-    // path (the tier path prints its own via ChaOSLsuTrigger::summary). Same
+    // path (the tier path prints its own via ChaosMmuTrigger::summary). Same
     // line format the campaign / L5 / obs-core parsers already accept.
     void printLegacyFunnelSummary() const;
 
@@ -246,7 +246,7 @@ class CHAOSArmTLB : public SimObject
     // passes walker= to the CHAOSArmTLB object). Also the host of the
     // event-normalized walk_pairing trigger.
     ArmISA::TableWalker *walker = nullptr;
-    std::unique_ptr<ChaOSLsuTrigger> lsuTrigger;
+    std::unique_ptr<ChaosMmuTrigger> lsuTrigger;
     float probability;
     FaultType fault_type_enum;
     uint64_t fault_mask;
@@ -288,7 +288,7 @@ class CHAOSArmTLB : public SimObject
     // no Request identity (req_seq == 0) and was therefore not applied.
     bool no_request_notice = false;
     // [R6-F0FUNNEL 2026-10-25] PASSIVE F0-legacy funnel observation.
-    // F0 mounts no ChaOSLsuTrigger (the tier object exists only when
+    // F0 mounts no ChaosMmuTrigger (the tier object exists only when
     // --tlb_lsu_tier != "off"), so the legacy lookup path had NO authority to
     // report attempted/eligible from — the campaign could only record None.
     // These counters OBSERVE ONLY: no injection decision, RNG draw,

@@ -42,7 +42,7 @@ namespace gem5
             else if (p.lsuTier == "F4") tier = ChaOSLsuTier::F4;
             else if (p.lsuTier == "F5") tier = ChaOSLsuTier::F5;
             else if (p.lsuTier == "F6") tier = ChaOSLsuTier::F6;
-            lsuTrigger = std::make_unique<ChaOSLsuTrigger>(
+            lsuTrigger = std::make_unique<ChaosMmuTrigger>(
                 tier, rng_seed ? rng_seed : 1,
                 p.lsuWarmupEvents, p.lsuSpanEvents);
             // [R6-F5-NOEFFECT] F5 的每次发射都必须被回报（见
@@ -118,7 +118,7 @@ namespace gem5
             });
         } else {
             // [R6-F0FUNNEL 2026-10-25] F0 / no tier mounted: no
-            // ChaOSLsuTrigger exists, so nothing printed the authoritative L0
+            // ChaosMmuTrigger exists, so nothing printed the authoritative L0
             // funnel and the campaign could only record attempted=None for
             // every F0 armtlb cell. Print the SAME line from the passive
             // counters. Observation only — registering a callback changes no
@@ -163,7 +163,7 @@ namespace gem5
     }
 
     // [R6-F0FUNNEL 2026-10-25] F0-legacy authoritative funnel summary.
-    // Same line/format the tier path prints (ChaOSLsuTrigger::summary) and the
+    // Same line/format the tier path prints (ChaosMmuTrigger::summary) and the
     // campaign's own regexes accept — so an F0 sample now carries a real
     // attempted/eligible source instead of None. injected is the REAL
     // faults_injected_count (the same counter the fault budget tests), never a

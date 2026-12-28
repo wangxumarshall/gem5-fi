@@ -1,4 +1,4 @@
-"""Launch one isolated ARM SE run. No injection unless --inject is explicit."""
+"""Launch one isolated ARM O3 run. No injection unless --inject is explicit."""
 import argparse
 import json
 import os
@@ -73,6 +73,7 @@ def main():
     parser.add_argument("--cmd", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--unit", choices=UNITS, default="off")
+    parser.add_argument("--platform", choices=("se", "baremetal"))
     parser.add_argument("--model")
     parser.add_argument("--pc", type=lambda s: int(s, 0), default=0)
     parser.add_argument("--ordinal", type=int, default=1)
@@ -80,6 +81,11 @@ def main():
     parser.add_argument("--params", type=json.loads, default={},
                         help="JSON object of model-specific parameters")
     a = parser.parse_args()
+    platform = a.platform or ("baremetal" if a.unit == "mmu-final" else "se")
+    if platform == "baremetal" and a.unit not in ("mmu-final", "off"):
+        parser.error("baremetal is reserved for the MMU probe")
+    if platform == "se" and a.unit == "mmu-final":
+        parser.error("ARM SE bypasses hardware address translation")
     out = a.out.resolve()
     model = a.model or {"lsu": "CHAOSLSQFwd", "mmu-final": "M01"}.get(a.unit, "M001")
     env, obj = plan(a.unit, a.inject, a.pc, a.ordinal, model, out)
@@ -102,11 +108,12 @@ def main():
              if not k.startswith(tuple(p + "_" for p in PREFIX.values()))}
     gem5, cmd = a.gem5.resolve(strict=True), a.cmd.resolve(strict=True)
     out.mkdir(parents=True, exist_ok=False)
-    spec = dict(unit=a.unit, inject=a.inject, model=model, env=env, objects=obj,
+    spec = dict(platform=platform, unit=a.unit, inject=a.inject, model=model, env=env, objects=obj,
                 workload=str(cmd), gem5=str(gem5))
     config = out / "selection.json"
     config.write_text(json.dumps(spec, indent=2) + "\n")
-    return subprocess.call([str(gem5), "--outdir=" + str(out), str(HERE / "se.py"),
+    script = "mmu_fs.py" if platform == "baremetal" else "se.py"
+    return subprocess.call([str(gem5), "--outdir=" + str(out), str(HERE / script),
                             str(config)], cwd=out, env={**clean, **env})
 
 

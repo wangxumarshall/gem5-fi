@@ -471,8 +471,8 @@ CHAOSIDUFI::maybeSerializeBefore(o3::DynInst *inst)
     if (inst->isSerializeBefore())
         return;                        // original flag must be false
 
-    const unsigned olderRob = o3cpu->robAccess().numInstsInROB;
-    const bool robEmpty = o3cpu->robAccess().isEmpty(inst->threadNumber);
+    const unsigned olderRob = o3cpu->o3ROB().numInstsInROB;
+    const bool robEmpty = o3cpu->o3ROB().isEmpty(inst->threadNumber);
     if (olderRob == 0) {
         // Frozen eligibility (20_Timing_Pilots / 17_Context_5x5): the target
         // must have a real older DynInst in the ROB at Decode publish.
@@ -536,9 +536,9 @@ CHAOSIDUFI::noteRenameSerialize(o3::DynInst *inst, bool entered)
         inStall = true;
         stallEnterTick = curTick();
         e << "\"rename_state\":\"SerializeStall\""
-          << ",\"older_rob_entries\":" << o3cpu->robAccess().numInstsInROB
+          << ",\"older_rob_entries\":" << o3cpu->o3ROB().numInstsInROB
           << ",\"rob_empty\":"
-          << boolStr(o3cpu->robAccess().isEmpty(inst->threadNumber))
+          << boolStr(o3cpu->o3ROB().isEmpty(inst->threadNumber))
           << ",\"serialize_before_flag\":"
           << boolStr(inst->isSerializeBefore())
           << ",\"temporary\":"
@@ -552,7 +552,7 @@ CHAOSIDUFI::noteRenameSerialize(o3::DynInst *inst, bool entered)
           << ",\"release_tick\":" << curTick()
           << ",\"stall_duration_ticks\":" << dur
           << ",\"rob_empty\":"
-          << boolStr(o3cpu->robAccess().isEmpty(inst->threadNumber));
+          << boolStr(o3cpu->o3ROB().isEmpty(inst->threadNumber));
         emit("rename_serialize_exit", injectEventId,
              inst->pcState().instAddr(), inst->seqNum, enc, e.str());
     }

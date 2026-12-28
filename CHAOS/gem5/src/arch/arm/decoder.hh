@@ -188,20 +188,6 @@ class Decoder : public InstDecoder
             si->size((!mach_inst.thumb || mach_inst.bigThumb) ? 4 : 2);
         return si;
     }
-
-    /**
-     * Decode a pre-decoded ExtMachInst WITHOUT the defaultCache/instMap
-     * path.  IDU injection uses this to build a private instruction object
-     * that never enters the shared decode cache.
-     */
-    StaticInstPtr
-    decodeChaos(ExtMachInst mach_inst)
-    {
-        StaticInstPtr si = decodeInst(mach_inst);
-        if (si)
-            si->size((!mach_inst.thumb || mach_inst.bigThumb) ? 4 : 2);
-        return si;
-    }
 };
 
 } // namespace ArmISA

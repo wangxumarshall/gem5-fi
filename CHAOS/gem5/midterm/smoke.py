@@ -1,5 +1,6 @@
-"""Bounded ARM SE checks. Run on an AArch64 build host from the gem5 root."""
+"""Bounded ARM SE and bare-metal checks. Run on an AArch64 build host from the gem5 root."""
 import argparse
+import gzip
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,16 @@ symbols = sp.check_output(["nm", "-n", elf], text=True)
 pc = {fields[2]: int(fields[0], 16) for line in symbols.splitlines()
       if len(fields := line.split()) == 3}
 target = pc["landing"]
+mmu = root / "mmu.elf"
+if "mmu-final" in args.units:
+    sp.run(["gcc", "-nostdlib", "-static", "-Wl,-Ttext=0x80010000,--build-id=none",
+            "-o", mmu, HERE / "mmu.S"], check=True)
+    mmu_symbols = sp.check_output(["nm", "-n", mmu], text=True)
+    (root / "mmu-symbols.txt").write_text(mmu_symbols)
+    words = next(int(l.split()[0], 16) for l in mmu_symbols.splitlines()
+                 if l.endswith(" words"))
+else:
+    words = 0
 cases = {
     "BPU": ("M002", pc["load"] + 8, {}, '"applied":true'),
     "Cache": ("M001", target, {"BYTE_OFFSET": target % 64}, '"m001_inject"'),
@@ -33,7 +44,8 @@ cases = {
     "RNU": ("M001", target, {}, "M001_INJECT_SWAP"),
     "ROB": ("M001", target, {}, "inject_m001"),
     "lsu": ("CHAOSLSQFwd", 0, {"byteOffset": 0, "faultMask": 1}, "faults_injected: 1"),
-    "mmu-final": ("M01", pc["cell"], {}, "mmu_fault_activated"),
+    "mmu-final": ("M08", words, {"mmuTargetMode": "Read", "mmuM08PaXorMask": 8},
+                  "mmu_fault_activate"),
 }
 
 
@@ -43,8 +55,13 @@ def run(unit, phase):
     log = root / (name + ".log")
     cmd = [sys.executable, str(HERE / "run.py"), "--out", str(out),
            "--cmd", str(elf), "--unit", unit]
+    if unit == "mmu-final":
+        cmd[cmd.index(str(elf))] = str(mmu)
+        if phase == "baseline":
+            cmd[-1] = "off"
+            cmd.extend(["--platform", "baremetal"])
     marker = ""
-    if unit != "off":
+    if unit != "off" and phase != "baseline":
         model, address, extra, marker = cases[unit]
         cmd.extend(["--model", model, "--pc", hex(address), "--params", json.dumps(extra)])
     if phase == "inject":
@@ -61,6 +78,14 @@ def run(unit, phase):
     traces = [p for p in out.glob("*") if p.suffix in (".jsonl", ".csv", ".log")]
     hit = bool(marker and any(marker in p.read_text(errors="replace") for p in traces))
     completed = code == 0 and "SE_DONE" in text and "MIDTERM_EXIT" in text
+    if unit == "mmu-final":
+        events = out / "prop_evt.txt.gz"
+        if events.exists():
+            with gzip.open(events, "rt") as stream:
+                hit = any(marker in line for line in stream)
+        expected = "34" if phase == "inject" else "0"
+        completed = code == 0 and any(l.startswith("MMU_PROBE " + phase + " ")
+                    and "m5" in l and l.endswith(" " + expected) for l in text.splitlines())
     print(name, "exit", code, "completed", completed, "marker", hit, flush=True)
     return completed, hit
 
@@ -69,6 +94,9 @@ if run("off", "baseline") != (True, False):
     sys.exit("baseline failed, see off-baseline.log")
 missed = []
 for unit in args.units:
+    if unit == "mmu-final" and run(unit, "baseline") != (True, False):
+        missed.append(unit + "-baseline")
+        continue
     if run(unit, "control") != (True, False):
         missed.append(unit + "-control")
         continue
