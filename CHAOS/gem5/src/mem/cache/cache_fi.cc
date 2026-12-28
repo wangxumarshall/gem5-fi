@@ -263,6 +263,20 @@ core_id(const std::string &cache)
     return v;
 }
 
+// Classic configurations and the stdlib private L1 hierarchy give
+// equivalent caches different object names.
+bool
+isInstructionCache(const std::string &name)
+{
+    return has(name, "icache") || has(name, "l1i-cache-");
+}
+
+bool
+isDataCache(const std::string &name)
+{
+    return has(name, "dcache") || has(name, "l1d-cache-");
+}
+
 bool
 model_cache(const std::string &cache)
 {
@@ -270,9 +284,9 @@ model_cache(const std::string &cache)
     if (cache.empty())
         return false;
     if (s.model == "CACHE-M001")
-        return has(cache, "icache");
+        return isInstructionCache(cache);
     if (s.model == "CACHE-M002")
-        return has(cache, "dcache") && !has(cache, "l2") &&
+        return isDataCache(cache) && !has(cache, "l2") &&
                !has(cache, "cpu1");
     if (s.model == "CACHE-M003" || s.model == "CACHE-M004" ||
         s.model == "CACHE-M006")
@@ -281,7 +295,7 @@ model_cache(const std::string &cache)
         if (!s.reader_cache.empty())
             return cache == s.reader_cache ||
                    cache == (s.reader_cache + ".tags");
-        return has(cache, "dcache") && !has(cache, "cpu1");
+        return isDataCache(cache) && !has(cache, "cpu1");
     }
     return false;
 }
@@ -602,7 +616,7 @@ cacheFiNoteLookup(const char *cache, PacketPtr pkt, CacheBlk *blk,
     if (!s.enabled || !pkt || !pkt->req)
         return;
     if (!model_cache(cache) || !target_pkt(pkt)) {
-        if (std::getenv("CACHEFI_DEBUG_ALL") && has(cache, "icache")) {
+        if (std::getenv("CACHEFI_DEBUG_ALL") && isInstructionCache(cache)) {
             std::ostringstream d;
             d << "\"debug_pa\":\"" << hexv(pkt->getAddr()) << "\"";
             emit("debug_lookup", cache, pkt->getAddr(), -1, -1, 0, d.str(),
@@ -840,7 +854,7 @@ cacheFiAfterSatisfy(const char *cache, PacketPtr pkt, CacheBlk *blk,
     } else if (s.model == "CACHE-M005") {
         if (8 <= pkt->getSize()) {
             uint64_t w = read64(pd + poff);
-            const bool reader_l1d = has(cache, "dcache") && !has(cache, "l2");
+            const bool reader_l1d = isDataCache(cache) && !has(cache, "l2");
             const bool cpu_read = pkt->getSize() < static_cast<int>(kLine);
             x << ",\"post_word\":\"" << hexv(w) << "\""
               << ",\"old_word\":\"" << hexv(s.m005_old_word) << "\""

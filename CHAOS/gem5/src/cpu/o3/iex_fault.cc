@@ -438,9 +438,14 @@ regArray(State &s, o3::DynInst *d, bool dest)
             continue;
         const RegId &arch =
             dest ? d->destRegIdx(i) : d->srcRegIdx(i);
-        uint64_t v = 0;
-        if (d->cpu)
-            v = d->cpu->getReg(r, d->threadNumber);
+        // getReg(RegVal) cannot read misc, vector, predicate or matrix
+        // operands. Keep their identities without inventing scalar values.
+        char value[24] = "null";
+        if (d->cpu && (r->is(IntRegClass) || r->is(FloatRegClass) ||
+                       r->is(VecElemClass) || r->is(CCRegClass))) {
+            const uint64_t v = d->cpu->getReg(r, d->threadNumber);
+            std::snprintf(value, sizeof(value), "\"0x%016" PRIx64 "\"", v);
+        }
         auto it = s.regs.find(regKey(r));
         uint64_t prod = it == s.regs.end() ? 0 : it->second.producer_seq;
         uint64_t gen = it == s.regs.end() ? 0 : it->second.generation;
@@ -449,14 +454,14 @@ regArray(State &s, o3::DynInst *d, bool dest)
             b, sizeof(b),
             "%s{\"cls\":\"%s\",\"class_value\":%d,\"phys\":%u,"
             "\"flat\":%u,\"arch\":%u,\"arch_cls\":%d,"
-            "\"value\":\"0x%016" PRIx64 "\",\"producer_seq\":%" PRIu64 ","
+            "\"value\":%s,\"producer_seq\":%" PRIu64 ","
             "\"gen\":%" PRIu64 "}",
             first ? "" : ",", jstr(r->className()).c_str(),
             static_cast<int>(r->classValue()),
             static_cast<unsigned>(r->index()),
             static_cast<unsigned>(r->flatIndex()),
             static_cast<unsigned>(arch.index()),
-            static_cast<int>(arch.classValue()), v, prod, gen);
+            static_cast<int>(arch.classValue()), value, prod, gen);
         out += b;
         first = false;
     }

@@ -208,7 +208,7 @@ class MMUPropagation : public SimObject
     // vocabulary (effective_pa_unchanged / translation_blocked /
     // walk_refill_lost).
     static inline const char *const PROP_EVT_EXT_FIELDS[] = {
-        "containment_layer", "containment_reason",
+        "containment_layer", "containment_reason", "dyn_inst_seq_kind",
         // [MDSPEC][R6-FIXA2] Explicit lineage-bridge (kind=request_fork)
         // vocabulary — family keys emitted ONLY on bridge events; the parser
         // keeps family keys outside the shared registry (see above), so the

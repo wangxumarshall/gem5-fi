@@ -33,7 +33,7 @@ else:
     words = 0
 cases = {
     "BPU": ("M002", pc["load"] + 8, {}, '"applied":true'),
-    "Cache": ("M001", target, {"BYTE_OFFSET": target % 64}, '"m001_inject"'),
+    "Cache": ("M001", target, {"BYTE_OFFSET": target % 64, "TARGET_VAS": hex(target)}, '"m001_inject"'),
     "Dispatch": ("M003", target, {}, "FAULT_APPLIED_IQ_FALSE_FULL"),
     "FPU": ("M001", pc["fp"], {}, '"fault_inject"'),
     "IDU": ("M001", target, {}, '"inject"'),
@@ -43,7 +43,7 @@ cases = {
     "RF_WB": ("M001", target, {"PRODUCER_PC": pc["producer"]}, "M001_INJECT"),
     "RNU": ("M001", target, {}, "M001_INJECT_SWAP"),
     "ROB": ("M001", target, {}, "inject_m001"),
-    "lsu": ("CHAOSLSQFwd", 0, {"byteOffset": 0, "faultMask": 1}, "faults_injected: 1"),
+    "lsu": ("CHAOSLSQFwd", 0, {"byteOffset": 0, "faultMask": 1}, "Site: store->load_forward, FaultType: bit_flip"),
     "mmu-final": ("M08", words, {"mmuTargetMode": "Read", "mmuM08PaXorMask": 8},
                   "mmu_fault_activate"),
 }
@@ -63,6 +63,21 @@ def run(unit, phase):
     marker = ""
     if unit != "off" and phase != "baseline":
         model, address, extra, marker = cases[unit]
+        if unit == "mmu-final":
+            # The first translation is retried. The second supplies the
+            # address actually consumed by this load on the frozen board.
+            cmd.extend(["--ordinal", "2"])
+        if unit == "Cache" and phase == "inject":
+            # SE allocates a physical page independently of the ELF VA.
+            # Select only the I-cache line observed by the matching control.
+            events = root / "Cache-control/events.jsonl"
+            rows = (json.loads(line) for line in events.read_text().splitlines())
+            lines = {r["PA"] for r in rows if r.get("Event") in ("cache_hit", "cache_miss")
+                     and int(r["pc"], 0) // 64 == target // 64}
+            if len(lines) != 1:
+                print("Cache: no unique control line", lines, flush=True)
+                return False, False
+            extra = dict(extra, TARGET_PAS=lines.pop())
         cmd.extend(["--model", model, "--pc", hex(address), "--params", json.dumps(extra)])
     if phase == "inject":
         cmd.append("--inject")
