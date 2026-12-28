@@ -59,3 +59,17 @@ python3 midterm/run.py --cmd "$work/probe" --out "$work/fault" --unit IDU --mode
 - LSU 保留 CHAOSPropagation。MMU 使用独立的 MMUPropagation 和触发计数器，避免相互覆盖。旧 MMU 脚本如直接引用 CHAOSPropagation，需要改为 MMUPropagation。原始分支上的脚本未经本次整体验收。
 - 一次选择一个单元。不同型号可能需要特定分支预测器、多 IQ、多核或完整系统，须按原配置搭建。默认示例只用于代表性检查。
 - 基线完成、模型命中、故障传播和软件影响分开判断。控制台出现 SE_DONE 只代表示例走到输出点。请对照事件文件、目标序号、修改前后值和提交记录。裸机 M08 通过两个不同的模拟退出码记录实际读值，测试程序在两轮中完全相同。
+
+## 代表性验证结果
+
+2026-12-28，AArch64 openEuler，GCC 12.3.1，SCons 4.5.2，代码提交 `11acb9c8`。同一 ARM gem5.opt 完成 SE 与裸机两次基线、13 组对照和 13 组注入，共 28 次运行。逐份核对原始轨迹，每个单元的对照组命中 0 次，注入组命中 1 次。二进制 SHA-256 为 `db0cdcd670c21f28edd2a1ee14c0db4c1a0d32182fb0d2d88dba68876abb84e0`。
+
+| 模型 | 已核对单元 |
+|---|---|
+| M001 | Cache、FPU、IDU、IEX、IFU、RF_WB、RNU、ROB |
+| M002 | BPU |
+| M003 | Dispatch、ISU |
+| CHAOSLSQFwd byte_flip | lsu |
+| M08 | mmu-final |
+
+MMU 的同一条加载在这套裸机配置中发生两次翻译。首次注入被重试覆盖，第二次翻译才提供实际使用的地址。测试固定选择第 2 次，基线和对照读 17，注入读 34。程序用 m5_exit 0 表示正常值，用 m5_fail 34 标记第二个值。LSU 的旧版转发路径在 countOnly 时提前返回，日志中的候选计数 0 不能用来估计可注入事件总量。本次核对的是注入日志中的实际位翻转。上述检查未验证全部模型、跨单元组合或应用层 SDC。
