@@ -4,20 +4,20 @@
     "verified_propagation": true,
     "sdc_reproduced": true,
     "case": "iex",
-    "evidence": "/home/sdc/gem5-fi-midterm-fix-20261228/demo_runs/cases/iex/20261229-101259"
+    "evidence": "/home/sdc/gem5-fi-midterm-fix-20261228/demo_runs/cases/iex/20261229-101557"
   },
   "IDU:M001": {
     "verified_injection": true,
     "verified_propagation": true,
     "sdc_reproduced": true,
     "case": "idu,idu-masked",
-    "evidence": "/home/sdc/gem5-fi-midterm-fix-20261228/demo_runs/cases/idu/20261229-101309"
+    "evidence": "/home/sdc/gem5-fi-midterm-fix-20261228/demo_runs/cases/idu/20261229-101607"
   },
   "mmu-final:M08": {
     "verified_injection": true,
     "verified_propagation": true,
     "sdc_reproduced": true,
     "case": "mmu,mmu-masked,mmu-detected",
-    "evidence": "/home/sdc/gem5-fi-midterm-fix-20261228/demo_runs/cases/mmu/20261229-101318"
+    "evidence": "/home/sdc/gem5-fi-midterm-fix-20261228/demo_runs/cases/mmu/20261229-101617"
   }
 }
