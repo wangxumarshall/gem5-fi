@@ -38,6 +38,9 @@ def reanalyze(cid, session):
 def copy(cid, tmp, tag):
     dst = Path(tmp) / ("%s-%s" % (cid, tag))
     shutil.copytree(latest_session(cid), dst)
+    mp = dst / "evidence_manifest.json"
+    if mp.exists():
+        mp.unlink()  # isolate semantic checks from the integrity gate
     return dst
 
 
