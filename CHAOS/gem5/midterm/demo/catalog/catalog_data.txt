@@ -1,0 +1,81 @@
+# unit|model_id|model_name|name_cn|fault_type|location|activation|timing|first_error|expected_impact|params
+BPU|M001|BTB_HIT_MASK|BTB 命中屏蔽|prediction_mask|BTB lookup maskBTBHit|目标非返回直接分支 BTB 命中且预测已取|目标分支第 N 次 eligible 预测事件|该分支退化为顺序取指|可能取错路径或性能变化|targetBranchPC,targetOrdinal,goodTarget
+BPU|M002|COND_LOOKUP_INVERT|条件分支方向反转|prediction_invert|条件分支预测方向 invertCondDir|targetBranchPC 且原始方向等于实际方向|目标分支第 N 次 eligible COND_LOOKUP|预测方向取反|错误路径取指并导致 squash|targetBranchPC,targetOrdinal,actualDirTaken
+BPU|M003|INDIRECT_TARGET_SUBSTITUTE|间接跳转目标替换|target_substitute|间接目标预测 substIndirectTarget|targetBranchPC 且原始目标等于 goodTarget|目标间接跳转第 N 次 eligible INDIRECT_HIT|目标地址变为 altTarget|错误路径取指，resolve 时纠正|targetBranchPC,targetOrdinal,goodTarget,altTarget
+BPU|M004|RAS_PUSH_SUBSTITUTE|返回地址栈压入替换|ras_substitute|RAS push substRasPush|BL 目标 PC 且返回地址等于 goodTarget|压入时第 N 次 eligible RAS_PUSH|栈中返回地址变为 altTarget|配对 RET 预测到错误目标|targetBranchPC,retBranchPC,targetOrdinal,goodTarget,altTarget
+BPU|M005|LOCALBP_UPDATE_DROP|局部预测器更新丢弃|update_drop|局部历史计数器更新 dropLocalUpdate|目标分支提交且 oldCounter 在阈值翻转点|提交时第 N 次 eligible LOCALBP_UPDATE|一次更新未写回|后续同一分支预测偏差|targetBranchPC,targetOrdinal
+Cache|M001|L1I_FETCH_DATA_CORRUPT|L1I 取指返回数据损坏|data_corrupt|cacheFiM001Satisfy (L1I satisfyRequest)|L1I 取指命中目标行与字节偏移|目标行第 N 次 eligible 取指查找|取指指令字被翻转|错误指令进入 IFU/IDU|TARGET_PAS,BYTE_OFFSET,TARGET_VAS,ORDINAL
+Cache|M002|L1D_ACCESS_CORRUPT|L1D 访问数据损坏|data_corrupt|cacheFiM002Access (L1D tags/access)|L1D 数据访问命中目标行与字节偏移|目标行第 N 次 eligible L1D lookup|读数据被翻转|错误数据写入寄存器|TARGET_PAS,BYTE_OFFSET,TARGET_VAS,ORDINAL
+Cache|M003|L2_INSTALL_CORRUPT|L2 新行填充安装损坏|install_corrupt|cacheFiOnFill (L2 fill install)|L2 目标行冷填充安装|目标行第 N 次 eligible 填充|缓存行安装数据被翻转|后续访问读取损坏数据|TARGET_PAS,BYTE_OFFSET,TARGET_VAS,ORDINAL
+Cache|M004|WRITEBACK_CORRUPT|脏行写回数据损坏|writeback_corrupt|cacheFiOnWriteback (L2 writeback payload)|L2 脏行写回目标行|目标行第 N 次 eligible 写回|写回内存的数据被翻转|内存持久化错误数据|TARGET_PAS,BYTE_OFFSET,TARGET_VAS,ORDINAL
+Cache|M005|SNOOP_INVALIDATE_SKIP|读侧失效 snoop 跳过|coherence_skip|cacheFiM005SkipSnoop (L1D snoop)|L1D 收到目标行的失效 snoop|目标行第 N 次 eligible snoop|跳过失效继续读旧值|错误数据被读取|TARGET_PAS,BYTE_OFFSET,TARGET_VAS,ORDINAL
+Cache|M006|L2_VICTIM_SUBSTITUTE|L2 替换 victim 替换|victim_substitute|cacheFiM006Victim (L2 replacement)|L2 同组替换选择 victim|目标行第 N 次 eligible 替换|替换为同组其他合法行|错误行被逐出|TARGET_PAS,BYTE_OFFSET,TARGET_VAS,ORDINAL
+Dispatch|M001|IQ_ADMISSION_ALTERNATE|IQ 路由改派替代队列|misroute|DispFI::iqRouteDecision|目标指令分派且存在可用替代 IQ|目标指令第 N 次 eligible 路由决策|路由到非预期 IQ|功能单元路由/就绪时序变化|PC1,ORDINAL
+Dispatch|M002|LQ_FALSE_FULL_ONE_DECISION|LQ 假满一次决策|false_stall|DispFI::lqFullDecision|目标指令分派且 LQ 尚可容纳|目标指令第 N 次 eligible LQ 满判定|错误认为 LQ 满并阻塞|分派停顿/重试|PC1,ORDINAL
+Dispatch|M003|IQ_FALSE_FULL_ONE_DECISION|IQ 假满一次决策|false_stall|DispFI::admissionQuery|目标指令分派且 IQ 尚可容纳|目标指令第 N 次 eligible IQ 满判定|错误认为 IQ 满并阻塞|分派停顿后重试|PC1,ORDINAL
+FPU|M001|FP32_ADD_RMODE|FP32 加法舍入模式强制|rounding_mode|fplibAdd: FP32 add rMode -> RZ|目标 FP32 ADD 指令执行|目标 PC 第 N 次 eligible 执行|加法结果舍入方向被强制为向零|浮点结果数值变化|PC,ORDINAL,LANE
+FPU|M002|FP32_MUL_SIGN|FP32 乘法符号位强制为正|sign_flip|fplib.cc fp32_mul.x_sgn|目标 FP32 MUL 异号相乘|目标 PC 第 N 次 eligible 执行|结果符号位强制 0|浮点结果符号错误|PC,ORDINAL,LANE
+FPU|M003|FP32_FUSED_ADDN_CLEAR|FP32 乘加 addend 清零|operand_zero|fplibMulAdd.cOp3|目标 FP32 MLA 指令执行|目标 PC 第 N 次 eligible 执行|乘加 addend 被置 0|乘加结果缺失累加项|PC,ORDINAL,LANE
+FPU|M004|FP32_DIV_EXP_DEC|FP32 除法指数减一|exponent_fault|fplib.cc fp32_div.x_exp|目标 FP32 DIV 指令执行|目标 PC 第 N 次 eligible 执行|结果指数减 1|除法结果偏小|PC,ORDINAL,LANE
+FPU|M005|FP32_SQRT_NEG_DOMAIN|FP32 开方负数域强制取正|domain_fault|fplib.cc fp32_sqrt.negative_domain|目标 FP32 SQRT 输入为负|目标 PC 第 N 次 eligible 执行|输入符号被改为正|产生 NaN 而非 NaN/或幅值错误|PC,ORDINAL,LANE
+FPU|M006|FIXED_TO_FLOAT_FBITS|浮点转整 fbits 强制为 1|fraction_fault|FcvtFpSIntXZS.fbits|目标浮点转整数指令且小数位为 0|目标 PC 第 N 次 eligible 执行|fbits 0→1|转换结果偏差 1|PC,ORDINAL,LANE
+FPU|M007|FP32_COMPARE_SWAP|FP32 比较操作数交换|compare_swap|fplibCompare swap|目标 FP32 比较指令执行|目标 PC 第 N 次 eligible 执行|比较操作数交换|比较结果方向反转|PC,ORDINAL,LANE
+FPU|M008|NEON_UQADD_SATURATE|SIMD 饱和加法饱和值改写|saturate_fault|neon64.UqaddQX.saturate|目标 SIMD UQADD 饱和发生且命中 lane|目标 PC 第 N 次 eligible lane|饱和结果不置全 1|SIMD 结果数值错误|PC,ORDINAL,LANE
+FPU|M009|NEON_UMULL_HIGH_BYTE|SIMD 128 位乘法结果高字节截断|bitmask_fault|neon64.UmullX.high_byte|目标 SIMD UMULL 命中 lane|目标 PC 第 N 次 eligible lane|乘法结果仅保留低 8 位|SIMD 结果数值错误|PC,ORDINAL,LANE
+FPU|M010|NEON_USHL_SHIFT_DIR|SIMD 移位方向取反|shift_direction|neon64.UshlQX.shift_direction|目标 SIMD 左移且移位量为负|目标 PC 第 N 次 eligible lane|右移变为左移|SIMD 结果数值错误|PC,ORDINAL,LANE
+FPU|M011|NEON_TBL_INDEX_ALIAS|SIMD table 查表索引别名|index_alias|neon64.Tbl1QX.index_alias|目标 SIMD TBL 且索引超出表长|目标 PC 第 N 次 eligible lane|索引截断为低 4 位|查表结果错误|PC,ORDINAL,LANE
+FPU|M012|NEON_XTN2_OLD_DEST|SIMD 长型转换高半部清零|dest_zero|neon64.Xtn2X.old_dest_low|目标 SIMD XTN2 执行|目标 PC 第 N 次 eligible 执行|目的寄存器高半部被清零|SIMD 结果高位丢失|PC,ORDINAL,LANE
+IDU|M001|ADD_LEAF_TO_SUB|ADD 译码为 SUB|decode_substitute|decodeAddSub AddXSReg -> SubXSReg|目标 PC 为 ADD Xd,Xn,Xm 且 ordinal 匹配|目标指令第 N 次 eligible 译码|ADD 被错误译码为 SUB|寄存器写回值错误并传播|targetPC,targetOrdinal
+IDU|M002|ARCH_SRC_RN_SUBSTITUTE|源寄存器 Rn 替换|src_reg_substitute|私有 StaticInst Rn srcRegIdx X11 -> X13|目标 ADD Xd,X11,Xm|目标指令第 N 次 eligible 译码|源寄存器 X11 被读为 X13|运算结果错误|targetPC,targetOrdinal
+IDU|M003|LDP_WB_UOP_IMM_PLUS8|LDP 写回微操作立即数加 8|imm_offset|decodeChaos 后写回 uop imm d -> d+8|目标 PC 为后变址 LDP 宏操作|目标指令第 N 次 eligible 译码|写回地址偏移 +8|基址寄存器写回值错误|targetPC,targetOrdinal
+IDU|M004|DECODE_FALSE_SERIALIZE_BEFORE|错误置位 SerializeBefore|serialize_flag|decode.cc hook SerializeBefore false->true|目标 ADD 指令进入译码|目标指令第 N 次 eligible 译码|指令被错误串行化|执行时序变化，可能掩盖或滞后|targetPC,targetOrdinal
+IDU|M005|FALSE_UNKNOWN64_NOP|NOP 错误译码为 Unknown64|illegal_inst|NOP 替换为私有 Unknown64|目标 PC 为 NOP|目标指令第 N 次 eligible 译码|非法指令异常|程序异常终止 (FS only)|targetPC,targetOrdinal
+IEX|M001|ADD_RESULT_CARRY32|整数加法结果高位错误|result_fault|AddXSReg::execute m001_add|目标 ADD 且低 32 位加法产生进位|目标 PC 第 N 次 eligible 执行|结果高位少 1|寄存器/下游结果错误|TARGET_PC,SELECT_ORDINAL
+IEX|M002|LSLV_SHIFT_AMT|变量左移移位量翻转|shift_amt_fault|Lslv64::execute m002_lslv_amt|目标 LSLV 且结果可区分|目标 PC 第 N 次 eligible 执行|有效移位量最低位取反|移位结果错误|TARGET_PC,SELECT_ORDINAL
+IEX|M003|UMULH_PARTIAL_PRODUCT|UMULH 中间积项错误|partial_product|Umulh64::execute:L214 m003_l214|目标 UMULH 且中间结果为 1|目标 PC 第 N 次 eligible 执行|中间积被强制为 0|64 位高位乘法结果错误|TARGET_PC,SELECT_ORDINAL
+IEX|M004|UDIV_QUOTIENT_ZERO|整数除法商强制为 0|result_zero|Udiv64::execute m004_force_zero|目标 UDIV 且除数非零、a>=b|目标 PC 第 N 次 eligible 执行|商被强制 0|除法结果错误|TARGET_PC,SELECT_ORDINAL
+IEX|M005|BCOND_DIRECTION_FLIP|条件分支判定取反|branch_flip|BCond64::execute m005_bcond|目标 B.cond 指令执行|目标 PC 第 N 次 eligible 执行|实际跳转方向取反|控制流错误/路径分裂|TARGET_PC,SELECT_ORDINAL
+IEX|M006|FLAGS_IMMEDIATE_ZERO|标志位中间值错误|flags_fault|m006_iz/m006_flags/m006_csel|目标带标志比较指令执行|目标 PC 第 N 次 eligible 执行|中间标志位被改写|后续条件指令结果错误|TARGET_PC,SELECT_ORDINAL
+IEX|M007|CLZ_OFF_BY_ONE|前导零计数偏 1|count_fault|Clz64::execute m007_clz|目标 CLZ 且输入非零|目标 PC 第 N 次 eligible 执行|CLZ 结果偏大 1|计数结果错误|TARGET_PC,SELECT_ORDINAL
+IFU|M001|NEXT_PC_PLUS8|顺序下一 PC 偏移错误|next_pc_fault|Fetch::fetch m001 (P+4 -> P+8)|目标取指 PC 为 target_pc|目标 PC 第 N 次 eligible 取指|顺序 PC 由 P+4 变为 P+8|跳过一条指令|TARGET_PC,VICTIM_PC,SELECT_ORDINAL
+IFU|M002|FETCH_SLOT_RETAIN|取指缓冲槽位保留旧字|buffer_retain|Fetch::processCacheCompletion M002|目标取指槽位|目标 PC 第 N 次 eligible 填充|槽位保留上一段字|错误指令进入取指队列|TARGET_PC,SELECT_ORDINAL
+IFU|M003|DECODER_WORD_DONOR|译码字来源替换为 donor|word_donor|Fetch::fetch m003Select|目标译码槽位且 donor 可用|目标 PC 第 N 次 eligible 取指|取到 donor 指令字|错误指令被译码|TARGET_PC,DONOR_PC,SELECT_ORDINAL
+IFU|M004|FETCHQ_HEAD_HOLD|取指队列头延迟发布|queue_hold|Fetch::tick FetchQueue head hold (2 cycles)|目标取指队列 head|目标 PC 第 N 次 eligible 发布|head 发布被推迟|取指时序变化|TARGET_PC,SELECT_ORDINAL
+ISU|M001|READY_EARLY_EXACT|就绪位提前置位|ready_early|CHAOSIQ m001_ready_early_exact|目标指令源操作数仍在生产中|目标 PC 第 N 次 eligible 就绪事件|源就绪位被提前置 1|消费过期/错误物理寄存器值|mode,modelId,targetPc
+ISU|M002|WAKE_DEFER_4|唤醒延迟 4 周期|wake_delay|CHAOSIQ m002_wake_defer_4|目标指令唤醒依赖者|目标 PC 第 N 次 eligible 唤醒|唤醒推迟 4 周期|发射时序变化|mode,modelId,targetPc
+ISU|M003|SELECT_SKIP_ONE|发射选择跳过一次|select_skip|CHAOSIQ m003_select_skip_one|目标指令被选择发射|目标 PC 第 N 次 eligible 选择|跳过该指令一次选择|发射/提交延迟|mode,modelId,targetPc
+ISU|M004|FU_ROUTE_MISROUTE|功能单元路由错误|fu_route|CHAOSIQ m004_fu_route|目标指令路由到功能单元|目标 PC 第 N 次 eligible FU 路由|路由到共享/错误 FU|执行时序或结果变化|mode,modelId,targetPc
+RF_WB|M001|PRF_MARKER_READ_CORRUPT|PRF 读操作数损坏|prf_read_fault|rfwb.cc M001_PROD/INJECT (marker read)|producer PC 写回后 marker PC 读取|目标 marker 第 N 次 eligible 读取|读取的生产者值被翻转|下游消费者读错值|PRODUCER_PC,MARKER_PC
+RF_WB|M002|VEC_SHADOW_WRITE_CORRUPT|向量寄存器写回损坏|vec_write_fault|rfwb.cc M002_SHADOW/ABORT/COMMIT|目标 PC 向量写回|目标 PC 第 N 次 eligible 向量写回|向量写回数据被损坏|SIMD 结果错误|PRODUCER_PC,MARKER_PC
+RF_WB|M003|PRF_READ_CONSUMER_CORRUPT|消费者 PRF 读取损坏|prf_read_fault|rfwb.cc M003_CONSUMER_READ/PRF_READ|consumer PC 读取指定寄存器|目标 consumer 第 N 次 eligible 读取|读取值被翻转|消费者结果错误|CONSUMER_PC,SRC_IDX
+RF_WB|M004|INSTTOCOMMIT_SKIP|跳过 InstToCommit 通知|commit_skip|rfwb.cc M004_SKIP_INSTTOCOMMIT|目标 PC 指令执行完成|目标 PC 第 N 次 eligible 完成|跳过提交通知|提交时序变化|PRODUCER_PC,MARKER_PC
+RF_WB|M005|GLOBAL_READY_SKIP|跳过全局就绪广播|ready_skip|rfwb.cc M005_SKIP_GLOBAL_READY|目标 PC 写回完成|目标 PC 第 N 次 eligible 写回|跳过全局就绪广播|唤醒延迟/停等|PRODUCER_PC,MARKER_PC
+RNU|M001|FREE_LIST_SWAP|物理寄存器绑定交换|phys_reg_swap|rnu_fi M001_PRE_BINDING -> INJECT_SWAP|目标 PC 指令重命名|目标 PC 第 N 次 eligible 重命名|绑定到交换后的物理寄存器|消费者读错寄存器|PC,ORDINAL
+RNU|M002|RAT_PUBLISH_SUBSTITUTE|RAT 发布映射替换|rat_substitute|rnu_fi M002_PRE_PUBLISH -> INJECT_PUBLISH|目标生产者提交发布映射|目标 PC 第 N 次 eligible 发布|映射发布为错误物理寄存器|消费者读错|PC,ORDINAL
+RNU|M003|DEFER_RENAME_REJECT|重命名延迟请求拒绝|rename_defer|rnu_fi M003_INJECT_DEFER / DEFER_REJECT|目标指令请求重命名|目标 PC 第 N 次 eligible 重命名请求|延迟重命名后被拒绝|重命名时序变化|PC,ORDINAL
+RNU|M004|MISPREDICT_WRONG_WRITER|误预测后错误写入者重命名|wrong_writer|rnu_fi M004_WRONG_WRITER_RENAMED|误预测冲刷后历史项重命名|目标 PC 第 N 次 eligible 重命名|错误写入者获得重命名|错误路径值污染|PC,ORDINAL
+ROB|M001|DEFER_READY_8|提交就绪延迟 8 周期|commit_delay|CHAOSROBFault m001 setCanCommit 延迟|目标指令进入提交就绪|目标 PC 第 N 次 eligible 提交事件|setCanCommit 延迟|提交时序变化|targetPc,eventsToSkip
+ROB|M002|SUBSTITUTE_COMMITTED_TAG|已提交映射标签替换|commit_map_substitute|CHAOSROBFault m002 renameMap setEntry|目标分支提交|目标 PC 第 N 次 eligible 提交|提交映射被替换为目标标签|架构寄存器可见值错误|targetPc,eventsToSkip
+ROB|M003|SUPPRESS_TARGET_BRK|抑制目标软断点异常|breakpoint_suppress|CHAOSROBFault m003 SoftwareBreakpoint pending|目标 BRK 指令提交|目标 PC 第 N 次 eligible 提交|断点异常被抑制|程序继续执行|targetPc,eventsToSkip
+ROB|M004|SUBSTITUTE_REDIRECT_PC|提交重定向 PC 替换|redirect_pc_substitute|CHAOSROBFault m004 PCState 替换为 ALT|目标分支提交恢复|目标 PC 第 N 次 eligible 提交|恢复目标 PC 被替换|控制流错误|targetPc,eventsToSkip
+ROB|M005|EXTEND_SQUASH_CUTOFF|扩展 squash 截断范围|squash_cutoff|CHAOSROBFault m005 squash cutoff=child.seq|分支误预测 squash|目标 PC 第 N 次 eligible squash|截断到 child.seq，保留首条错误路径指令|错误路径指令提交|targetPc,eventsToSkip
+lsu|M001|LSQFWD_BYTE_FLIP|存储转发数据位翻转|bit_flip|CHAOSLSQFwd byte_flip (store->load forward)|store 到 load 全地址覆盖转发命中|第 N 次 eligible 转发事件|转发字节位翻转|load 结果错误|byteOffset,faultMask,faultType,eventsToSkip
+lsu|M002|LSQFWD_ALL_ZERO|存储转发数据全零|all_zero|CHAOSLSQFwd structMode=all_zero|流水线转发命中|第 N 次 eligible 转发|8 字节转发缓冲全部清零|load 结果错误|structMode
+lsu|M003|LSQFWD_BYTE_LANE_SKEW|转发字节通道旋转|byte_lane_skew|CHAOSLSQFwd structMode=byte_lane_skew|转发命中|第 N 次 eligible 转发|转发数据按 laneSkewK 旋转|load 结果错误|structMode,laneSkewK
+lsu|M004|LSQFWD_WRONG_SOURCE|转发源改为更旧 store|wrong_source|CHAOSLSQFwd structMode=fwd_source_sub|转发命中且存在更旧 SQ 项|第 N 次 eligible 转发|读取错误源 store 数据|load 结果错误|structMode
+lsu|M005|LSQFWD_F6_SUPPRESS|抑制一次全覆盖转发|lost_forward|CHAOSLSQFwd structMode=f6_fw02|全覆盖转发匹配|第 N 次 eligible 转发匹配|强制 load 访问内存|读取旧内存值|structMode
+lsu|M006|LSQFWD_DA04_BE_BIT0|4 字节 store 字节使能 bit0 清除|byte_enable|CHAOSLSQFwd structMode=da04_be_bit0|4 字节 store 字节使能 0xF|第 N 次 eligible 事件|字节使能 0xF→0xE|store 结果缺字节|structMode
+lsu|M007|ADDRPATH_BYTE7_ZERO|访存地址高字节清零|addr_byte_zero|CHAOSAddrPath mode=byte7_zero|sendFragmentToTranslation 前目标虚拟地址|第 N 次 eligible 地址翻译请求|vaddr 第 7 字节清零|错误物理地址访问|mode,lsuEventOrdinal
+lsu|M008|ADDRPATH_LOW_BIT_FLIP|访存地址低位翻转|addr_bit_flip|CHAOSAddrPath mode=low_bit_flip|目标虚拟地址|第 N 次 eligible 地址请求|vaddr 低位翻转|访问相邻地址|mode,lsuEventOrdinal
+lsu|M009|ADDRPATH_PRE_A04_SUBST|pushRequest 地址替换|addr_substitute|CHAOSAddrPath preMode=a04_subst|目标访存请求 pushRequest|第 N 次 eligible 请求|地址被替换|访问错误位置|preMode,lsuEventOrdinal
+lsu|M010|L1DFORWARD_POST_CHECK_ESCAPE|L1D 返回后数据通路损坏|post_check_fault|CHAOSL1DForward completeDataAccess|load 从 L1D 返回数据后|第 N 次 eligible load 完成|返回数据位翻转|绕过 ECC 的错误数据|faultMask,eventsToSkip
+lsu|M011|LQ04_ENTRY_LIFETIME|LQ 条目生命周期破坏|lifetime_fault|CHAOSLQ04 executeLoad corruptLifetime|目标 load 执行入队|第 N 次 eligible load|LQ 条目 valid/request 被移入侧信道|条目生命周期/重放错误|eventOrdinal
+lsu|M012|MD04_ALIAS_SUPPRESS|访存别名抑制|alias_suppress|CHAOSMD04 别名事件|存在同地址别名 load/store|第 N 次 eligible 别名|别名被抑制一次|访存顺序/结果变化|eventOrdinal
+mmu-final|M01|MMU_M01_TLBI_VA|TLBI 匹配使能错误|tlbi_latch|MMUPropagation mmuM01OnTlbiMatch|TLBI 匹配目标 VA|目标 VA 第 N 次 eligible|翻译提前失效/重走|TLB 重填时序|mmuTargetVa,mmuEligibleEventIndex
+mmu-final|M02|MMU_M02_TLB_REFILL_XOR|TLB 回填 PFN 位翻转|pfn_flip|MMUPropagation mmuM02ShouldCorrupt|TLB 回填目标 VA|目标 VA 第 N 次 eligible 回填|回填 PFN XOR 掩码|物理地址错误|mmuM02XorMask,mmuEligibleEventIndex
+mmu-final|M03|MMU_M03_FABRICATED_HIT|伪造 TLB 命中|fake_hit|MMUPropagation M03 hook|TLB 查找目标 VA|第 N 次 eligible 查找|返回伪造命中条目|错误物理地址|mmuEligibleEventIndex
+mmu-final|M04|MMU_M04_PERSISTENT_ENTRY|TLB 条目持久错误|entry_persist|MMUPropagation M04 entry_lifetime|目标 TLB 条目生命周期|第 N 次 eligible 条目事件|条目持续返回错误翻译|持续错误物理地址|mmuEligibleEventIndex
+mmu-final|M05|MMU_M05_DECOY_ENTRY|TLB 诱饵条目选择|decoy_entry|MMUPropagation M05 decoy selection|目标 VA 存在诱饵条目|第 N 次 eligible 条目选择|选择诱饵条目|错误物理地址|mmuEligibleEventIndex
+mmu-final|M06|MMU_M06_PERMISSION_FAULT|权限检查错误|perm_fault|MMUPropagation M06 exception evidence|权限检查目标 VA|第 N 次 eligible 权限检查|权限判定错误|访问异常或越权|mmuEligibleEventIndex
+mmu-final|M07|MMU_M07_SQUASH_DISCARD|翻译结果被 squash 丢弃|squash_discard|MMUPropagation M07 squash chain|目标翻译被 squash|第 N 次 eligible 翻译|结果被丢弃/重放|翻译重试|mmuEligibleEventIndex
+mmu-final|M08|MMU_M08_SET_PADDR_XOR|翻译结果物理地址 XOR 错误|pa_xor|MMUPropagation mmu_translate_set_paddr|目标 VA 翻译写回 PA 时|目标 VA 第 N 次 eligible 翻译结果|PA 被 XOR mask|访存请求访问错误物理地址|mmuTargetVa,mmuM08PaXorMask,mmuTargetMode,mmuEligibleEventIndex
