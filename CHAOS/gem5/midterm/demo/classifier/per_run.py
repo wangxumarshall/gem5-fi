@@ -392,8 +392,12 @@ def aggregate_session(case, per_runs, executed_phases, planned,
     detected_n = sum(1 for c in classes if c == "DETECTED")
     valid_n = sum(1 for c in classes if c in VALID_CLASSES)
     invalid_n = len(classes) - valid_n
-    completed_n = sum(1 for r in runs
-                      if r.get("present") and r.get("normal_exit") is True)
+    completed_n = sum(
+        1 for r in runs
+        if r.get("present") and (
+            r.get("normal_exit") is True or
+            (r.get("normal_exit") is False and
+             r.get("classification") == "DETECTED")))
     full = (complete and not mixed and not shared_conflicts and
             not config_failed and not integrity_fail and not malformed and
             kind in VALID_CLASSES)
