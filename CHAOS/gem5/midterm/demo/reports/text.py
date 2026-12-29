@@ -385,10 +385,16 @@ def render_verdict(session_dir):
     if st:
         out.append("")
         out.append(table(["复现统计", "值"], [
+            ("基线可信度", st.get("baseline_trust")),
+            ("对照可信度", st.get("control_trust")),
+            ("共享配置一致性", st.get("config_consistency")),
             ("计划重复次数", st.get("planned_repeats")),
-            ("实际完成次数", st.get("executed_repeats")),
+            ("实际执行次数", st.get("executed_repeats")),
+            ("实际完成次数", st.get("completed_repeats")),
             ("有效实验次数", st.get("valid_experiments")),
             ("无效实验次数", st.get("invalid_experiments")),
+            ("缺失轮次", st.get("missing_repeats")),
+            ("额外轮次", st.get("extra_repeats")),
             ("SDC 复现次数", st.get("sdc_count")),
             ("SDC 复现比例(对计划)", st.get("sdc_ratio_planned")),
             ("完整重复验证", st.get("full_repeat_validation")),
@@ -567,9 +573,16 @@ def render_repeats(session_dir):
     tele = _json_or(session_dir / "telemetry.json", {}) or {}
     prop = _json_or(session_dir / "propagation.json", {}) or {}
     num = _json_or(session_dir / "numeric_verification.json", {}) or {}
+    sv = _json_or(session_dir / "session_verdict.json", {}) or {}
+    st = rv.get("repeat_stats") or sv.get("repeat_stats") or {}
+    shared = sv.get("shared") or {}
     rows = []
-    for i, r in enumerate(rv.get("runs") or [], 1):
+    for r in rv.get("runs") or []:
         ph = r.get("phase")
+        if r.get("present") is False:
+            rows.append([ph, "MISSING", "MISSING", "MISSING", "N/A",
+                         "无", r.get("classification")])
+            continue
         tp = ((tele.get("phases") or {}).get(ph) or {})
         inj = "PASS" if (tp.get("injection") or {}).get("actual_injection_count", 0) == 1 else "FAIL"
         act = "PASS" if (tp.get("injection") or {}).get("activated") else "FAIL"
@@ -579,18 +592,30 @@ def render_repeats(session_dir):
         nv = ("PASS" if nrec.get("consistent") else
               ("N/A" if nrec.get("verifiable") is False else "FAIL"))
         alarm = ((tp.get("program") or {}).get("alarm")) or "无"
-        rows.append(["第%d次" % i, inj, act, ptxt, nv, alarm,
+        rows.append([ph, inj, act, ptxt, nv, alarm,
                      r.get("classification")])
     out = [title("典型 SDC 重复复现结果")]
-    out.append(table(["次数", "注入", "激活", "传播", "数值验证", "报警",
+    out.append(table(["轮次", "注入", "激活", "传播", "数值验证", "报警",
                       "最终分类"], rows))
-    st = rv.get("repeat_stats") or {}
+    out.append("")
+    out.append(table(["共享阶段状态", "结果"], [
+        ("基线可信度", shared.get("baseline_trust") or
+         st.get("baseline_trust")),
+        ("对照可信度", shared.get("control_trust") or
+         st.get("control_trust")),
+        ("共享配置一致性", shared.get("shared_config_consistency")),
+        ("原始证据完整性", st.get("evidence_integrity")),
+    ]))
     out.append("")
     out.append(table(["统计项", "值"], [
         ("计划重复次数", st.get("planned_repeats")),
-        ("实际完成次数", st.get("executed_repeats")),
+        ("实际启动次数", st.get("started_repeats")),
+        ("实际执行次数", st.get("executed_repeats")),
+        ("实际完成次数", st.get("completed_repeats")),
         ("有效实验次数", st.get("valid_experiments")),
         ("无效实验次数", st.get("invalid_experiments")),
+        ("缺失轮次", st.get("missing_repeats")),
+        ("额外轮次", st.get("extra_repeats")),
         ("SDC 复现次数", st.get("sdc_count")),
         ("SDC 复现比例(对计划)", st.get("sdc_ratio_planned")),
         ("SDC 占有效实验比例",
@@ -601,6 +626,12 @@ def render_repeats(session_dir):
         ("证据完整性", st.get("evidence_integrity")),
         ("会话最终分类", rv.get("session_classification")),
     ]))
+    reasons = sv.get("reasons") or []
+    if reasons:
+        out.append("")
+        out.append(col("bold", "判定说明:"))
+        for rsn in reasons[:10]:
+            out.append("  - %s" % rsn)
     return "\n".join(out)
 
 
