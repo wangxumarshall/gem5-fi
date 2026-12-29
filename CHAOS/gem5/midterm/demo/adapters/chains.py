@@ -27,9 +27,12 @@ def _src(snap, row):
     return fname if line is None else "%s:%s" % (fname, line)
 
 
-def _step(n, title, level, fields, source="N/A", event_ids=None, summary=""):
+def _step(n, title, level, fields, source="N/A", event_ids=None, summary="",
+          data_level=None, relation_level=None):
     return dict(step=n, title=title, level=level, fields=fields,
-                source=source, event_ids=event_ids or [], summary=summary)
+                source=source, event_ids=event_ids or [], summary=summary,
+                data_level=data_level or level,
+                relation_level=relation_level or level)
 
 
 def _find(rows, pred):
@@ -176,11 +179,13 @@ def _iex_chain(snap):
     out = snap["output"]
     if out.get("stdout_value") is not None:
         steps.append(_step(
-            6, "最终程序输出", "DIRECT",
+            6, "最终程序输出", "CORRELATED",
             [("程序输出", out.get("stdout_hex") or out.get("stdout_value")),
              ("输出通道", out.get("source"))],
             "stdout/" + (out.get("source") or "log"), [],
-            "程序正常结束并输出结果"))
+            "程序正常结束并输出结果（数据为直接观测；与中间错误的因果由"
+            "工作负载语义关联）",
+            data_level="DIRECT", relation_level="CORRELATED"))
     prop = dict(
         injected=True, activated=True,
         propagated=bool(facts.get("consumer_event_id")),
@@ -330,11 +335,13 @@ def _idu_chain(snap):
     out = snap["output"]
     if out.get("stdout_value") is not None:
         steps.append(_step(
-            5, "最终程序输出", "DIRECT",
+            5, "最终程序输出", "CORRELATED",
             [("程序输出", out.get("stdout_hex") or out.get("stdout_value")),
              ("输出通道", out.get("source"))],
             "stdout/" + (out.get("source") or "log"), [],
-            "程序正常结束并输出结果"))
+            "程序正常结束并输出结果（数据为直接观测；与中间错误的因果由"
+            "工作负载语义关联）",
+            data_level="DIRECT", relation_level="CORRELATED"))
     masked = bool(retired is None) or (
         facts.get("masked_reason") is not None) or (
         verified_cons is None and retired is not None and waw)
@@ -503,12 +510,14 @@ def _mmu_chain(snap):
     out = snap["output"]
     if out.get("stdout_value") is not None:
         steps.append(_step(
-            len(steps) + 1, "最终程序输出", "DIRECT",
+            len(steps) + 1, "最终程序输出", "CORRELATED",
             [("程序输出", out.get("stdout_hex") or out.get("stdout_value")),
              ("退出原因", out.get("exit_cause")),
              ("来源", out.get("source"))],
             "system.terminal/MMU_PROBE", [],
-            "程序/模拟器正常结束并输出结果"))
+            "程序/模拟器正常结束并输出结果（数据为直接观测；与中间错误的"
+            "因果由工作负载静态数据布局与算术语义关联）",
+            data_level="DIRECT", relation_level="CORRELATED"))
     summary = next((r for r in rows if r.get("kind") == "mmu_fault_summary"), {})
     consumed = summary.get("result_consumed") == "1" or \
         facts.get("response_event_id") is not None
@@ -561,8 +570,9 @@ def _generic_chain(snap):
                  pc=pc, fault_type="unit_specific",
                  site=snap.get("unit"))
     if out.get("stdout_value") is not None:
-        steps.append(_step(3, "最终程序输出", "DIRECT", fields_out,
-                           "stdout", [], "程序输出"))
+        steps.append(_step(3, "最终程序输出", "CORRELATED", fields_out,
+                           "stdout", [], "程序输出",
+                           data_level="DIRECT", relation_level="CORRELATED"))
     prop = dict(injected=True, activated=True, propagated=False,
                 to_arch=False, to_output=out.get("stdout_value") is not None,
                 masked=False, masked_reason=None,
