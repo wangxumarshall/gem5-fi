@@ -1,17 +1,21 @@
 """Analyze a demo session directory and write derived evidence artifacts."""
 import csv
 import json
+import re
 import time
 from pathlib import Path
 
 from adapters import snapshot as take_snapshot, unit_chain
 from classifier.verdict import classify
-from classifier.per_run import classify_phase, aggregate_session
+from classifier.per_run import (classify_phase, aggregate_session,
+                                shared_trust)
 from .normalize import normalize_event, build_telemetry
 from .comparison import build_comparison
 from .consistency import (consistency_report, build_evidence_manifest,
-                          verify_evidence_manifest)
+                          verify_evidence_manifest, merge_extra_checks)
 from .numeric import numeric_verification, causality_checks
+
+INJECT_PHASE_RE = re.compile(r"^inject-(\d+)$")
 
 
 def _dump(path, obj):
@@ -23,6 +27,159 @@ def _snap_with_log(run_dir, log_path=None):
     return take_snapshot(run_dir, log_path)
 
 
+def parse_inject_phase(name):
+    """Parse a real inject-N phase name; reject non-canonical/illegal names."""
+    m = INJECT_PHASE_RE.match(str(name or ""))
+    if not m:
+        return None
+    digits = m.group(1)
+    idx = int(digits)
+    if idx < 1 or str(idx) != digits:
+        return None
+    return idx
+
+
+def _started_repeats(run_meta):
+    """Real number of started inject runs when raw evidence records it."""
+    if isinstance(run_meta.get("started_repeats"), int):
+        return run_meta["started_repeats"]
+    cmds = run_meta.get("commands")
+    if isinstance(cmds, list) and cmds:
+        n = sum(1 for c in cmds if isinstance(c, dict) and
+                str(c.get("phase", "")).startswith("inject-"))
+        if n:
+            return n
+    return "UNKNOWN"
+
+
+def _collect_inject_entries(raw_injects, session_dir, run_meta):
+    """Map real inject-N directories to phases by parsed directory identity.
+
+    Returns (entries sorted by real numeric id, illegal_entries,
+    duplicate_entries, mapping_conflicts).  List position is never used as a
+    phase identifier.
+    """
+    entries, illegal, duplicates, conflicts = [], [], [], []
+    for item in raw_injects or []:
+        explicit_phase = None
+        if isinstance(item, dict):
+            explicit_phase = item.get("phase")
+            path = item.get("path") or item.get("run_dir")
+        elif isinstance(item, (tuple, list)) and len(item) == 2:
+            explicit_phase, path = item
+        else:
+            path = item
+        if path is None:
+            illegal.append({"entry": str(item), "reason": "missing path"})
+            continue
+        p = Path(path)
+        base_idx = parse_inject_phase(p.name)
+        if base_idx is None:
+            illegal.append({
+                "entry": p.name,
+                "reason": "unrecognized inject phase directory name"})
+            continue
+        base_phase = "inject-%d" % base_idx
+        decl_phase = None
+        if explicit_phase is not None:
+            d_idx = parse_inject_phase(explicit_phase)
+            if d_idx is None:
+                illegal.append({
+                    "entry": str(item),
+                    "reason": "invalid explicit phase %r" % explicit_phase})
+                continue
+            decl_phase = "inject-%d" % d_idx
+        if decl_phase is not None and decl_phase != base_phase:
+            # The real directory name is the ground truth phase identity.
+            conflicts.append({
+                "phase": base_phase, "name": "phase directory identity",
+                "expected": base_phase, "actual": decl_phase,
+                "source": "explicit phase mapping", "ok": False})
+        entries.append({"phase": base_phase, "index": base_idx, "path": p})
+    # dedupe by real phase identity; first occurrence wins
+    seen, unique = {}, []
+    for e in entries:
+        if e["phase"] in seen:
+            duplicates.append({"phase": e["phase"],
+                               "kept": str(seen[e["phase"]]["path"]),
+                               "duplicate": str(e["path"])})
+        else:
+            seen[e["phase"]] = e
+            unique.append(e)
+    unique.sort(key=lambda e: e["index"])
+    # cross-check explicit phase map (phase -> directory) if supplied
+    for ph, declared in (run_meta.get("phase_map") or {}).items():
+        d = Path(str(declared))
+        if d.name != ph:
+            conflicts.append({
+                "phase": ph, "name": "phase map directory",
+                "expected": ph, "actual": d.name,
+                "source": "run_meta.phase_map", "ok": False})
+    # cross-check recorded manifest phase -> run_dir identity
+    for fn in ("manifest.json", "evidence_manifest.json"):
+        fp = Path(session_dir) / fn
+        if not fp.exists():
+            continue
+        try:
+            data = json.loads(fp.read_text())
+        except (OSError, ValueError):
+            continue
+        for ph, info in (data.get("phases") or {}).items():
+            if not str(ph).startswith("inject-"):
+                continue
+            if parse_inject_phase(ph) is None:
+                conflicts.append({
+                    "phase": str(ph), "name": "manifest phase identifier",
+                    "expected": "inject-N", "actual": str(ph),
+                    "source": fn, "ok": False})
+                continue
+            rec = info.get("run_dir") if isinstance(info, dict) else info
+            if rec:
+                rbase = Path(str(rec)).name
+                if rbase != ph:
+                    conflicts.append({
+                        "phase": ph, "name": "manifest phase mapping",
+                        "expected": ph, "actual": rbase,
+                        "source": fn, "ok": False})
+    return unique, illegal, duplicates, conflicts
+
+
+def _audit_checks(audit):
+    """Turn phase-mapping audit facts into consistency check records.
+
+    Mapping conflicts and missing/orphan logs are phase-local checks so they
+    reject only the affected real phase; malformed/duplicate entries are
+    session-level structural failures.
+    """
+    per_phase, session_audit = {}, []
+    for c in audit.get("mapping_conflicts") or []:
+        rec = {k: c[k] for k in ("name", "expected", "actual", "source",
+                                 "ok") if k in c}
+        rec.setdefault("ok", False)
+        per_phase.setdefault(c.get("phase") or "session", []).append(rec)
+    for m in audit.get("missing_logs") or []:
+        per_phase.setdefault(m["phase"], []).append({
+            "name": "phase %s log present" % m["phase"],
+            "expected": True, "actual": False,
+            "source": m.get("log") or "gem5 log", "ok": False})
+    for o in audit.get("orphan_logs") or []:
+        per_phase.setdefault(o["phase"], []).append({
+            "name": "phase %s orphan log without run directory" % o["phase"],
+            "expected": False, "actual": True,
+            "source": o.get("log") or "gem5 log", "ok": False})
+    if audit.get("illegal_entries"):
+        session_audit.append({
+            "name": "inject phase directory names valid",
+            "expected": [], "actual": audit["illegal_entries"],
+            "source": "session dirs", "ok": False})
+    if audit.get("duplicate_entries"):
+        session_audit.append({
+            "name": "inject phase identifiers unique",
+            "expected": [], "actual": audit["duplicate_entries"],
+            "source": "session dirs", "ok": False})
+    return per_phase, session_audit
+
+
 def _reference_value(case, comparison):
     v = case.get("expected_value")
     if v is not None:
@@ -31,9 +188,12 @@ def _reference_value(case, comparison):
 
 
 def _evaluate(case, snaps, chains, comparison, inject_phases, session_dir,
-              run_meta, planned):
+              run_meta, planned, audit=None, started_repeats="UNKNOWN"):
     consistency = consistency_report(case, snaps, chains, inject_phases,
                                      session_dir, run_meta)
+    if audit:
+        per_extra, sess_extra = _audit_checks(audit)
+        consistency = merge_extra_checks(consistency, per_extra, sess_extra)
     integrity = verify_evidence_manifest(session_dir)
     ref = _reference_value(case, comparison)
     numeric = numeric_verification(case, snaps, chains, inject_phases, ref)
@@ -44,7 +204,9 @@ def _evaluate(case, snaps, chains, comparison, inject_phases, session_dir,
                                        consistency, numeric, integrity, ref))
     session_verdict = aggregate_session(case, per_runs, inject_phases,
                                         planned, integrity, consistency,
-                                        snaps=snaps, comparison=comparison)
+                                        snaps=snaps, comparison=comparison,
+                                        audit=audit,
+                                        started_repeats=started_repeats)
     return consistency, integrity, numeric, causality, per_runs, \
         session_verdict
 
@@ -80,12 +242,42 @@ def analyze_session(case, session_dir, dirs, run_meta):
                      ("control", dirs.get("control"))):
         if p is not None and Path(p).exists():
             snaps[phase] = _snap_with_log(p, logs.get(phase))
+    entries, illegal, duplicates, mapping_conflicts = \
+        _collect_inject_entries(dirs.get("inject"), session_dir, run_meta)
     inject_phases = []
-    for i, p in enumerate(dirs.get("inject") or [], 1):
-        if p is not None and Path(p).exists():
-            phase = "inject-%d" % i
-            snaps[phase] = _snap_with_log(p, logs.get(phase))
-            inject_phases.append(phase)
+    missing_logs = []
+    for e in entries:
+        phase = e["phase"]
+        p = e["path"]
+        if not Path(p).exists():
+            illegal.append({"entry": str(p),
+                            "reason": "inject directory does not exist"})
+            continue
+        log_path = logs.get(phase)
+        if log_path is None:
+            cand = session_dir / "logs" / (phase + ".log")
+            log_path = str(cand) if cand.exists() else None
+        if log_path is None or not Path(log_path).exists():
+            missing_logs.append({"phase": phase, "log": log_path})
+        snaps[phase] = _snap_with_log(p, log_path)
+        inject_phases.append(phase)
+    # inject log files present on disk without a matching run directory
+    orphan_logs = []
+    log_dir = session_dir / "logs"
+    if log_dir.is_dir():
+        present = set(inject_phases)
+        for lp in sorted(log_dir.iterdir()):
+            if not lp.is_file():
+                continue
+            idx = parse_inject_phase(lp.stem)
+            if idx is None:
+                continue
+            ph = "inject-%d" % idx
+            if ph not in present:
+                orphan_logs.append({"phase": ph, "log": str(lp)})
+    audit = {"illegal_entries": illegal, "duplicate_entries": duplicates,
+             "mapping_conflicts": mapping_conflicts,
+             "missing_logs": missing_logs, "orphan_logs": orphan_logs}
     for phase, snap in snaps.items():
         chains[phase] = unit_chain(snap)
     # enrich MMU chain with the control-run (normal) physical address
@@ -109,13 +301,15 @@ def analyze_session(case, session_dir, dirs, run_meta):
                len(inject_phases) or 1)
     consistency, integrity, numeric, causality, per_runs, session_v = \
         _evaluate(case, snaps, chains, comparison, inject_phases, session_dir,
-                  run_meta, planned)
+                  run_meta, planned, audit=audit,
+                  started_repeats=_started_repeats(run_meta))
+    all_runs = session_v.get("runs") or per_runs
     comparison["checks"]["config_consistent"] = consistency.get(
         "consistent", False)
     comparison["checks"]["evidence_integrity"] = \
         integrity.get("status") != "FAIL"
     verdict = _legacy_verdict(case, snaps, chains, comparison, inject_phases,
-                              consistency, numeric, per_runs, session_v)
+                              consistency, numeric, all_runs, session_v)
 
     # manifest.json
     manifest = {
@@ -149,7 +343,7 @@ def analyze_session(case, session_dir, dirs, run_meta):
         "evidence_paths": [str(Path(s["run_dir"])) for s in snaps.values()],
         "per_run_verdicts": [
             {"phase": r["phase"], "classification": r["classification"]}
-            for r in per_runs],
+            for r in all_runs],
         "repeat_stats": session_v.get("repeat_stats"),
         "session_classification": session_v["classification"],
         "derived_files": ["manifest.json", "telemetry.json", "events.jsonl",
@@ -182,9 +376,10 @@ def analyze_session(case, session_dir, dirs, run_meta):
         "schema": "midterm-demo-repeat-verdicts-v1",
         "case": case["id"], "planned_repeats": planned,
         "executed_repeats": len(inject_phases),
+        "phase_mapping": session_v.get("phase_mapping"),
         "session_classification": session_v["classification"],
         "repeat_stats": session_v["repeat_stats"],
-        "runs": per_runs,
+        "runs": all_runs,
     })
     if run_meta.get("write_manifest"):
         integrity = verify_evidence_manifest(session_dir)
@@ -192,7 +387,7 @@ def analyze_session(case, session_dir, dirs, run_meta):
     _dump(session_dir / "evidence_integrity.json", integrity)
     _dump(session_dir / "numeric_verification.json", numeric)
     _dump(session_dir / "causality_checks.json", causality)
-    write_repeat_csv(session_dir / "repeat_results.csv", case, per_runs,
+    write_repeat_csv(session_dir / "repeat_results.csv", case, all_runs,
                      numeric, session_v)
 
     # unified events.jsonl (all phases, with provenance)
@@ -244,8 +439,22 @@ def summarize_case(case, session_dir, snaps, comparison, verdict, run_meta):
                          if isinstance(v, bool)),
         "planned_repeats": (verdict.get("repeat_stats") or {}).get(
             "planned_repeats"),
+        "started_repeats": (verdict.get("repeat_stats") or {}).get(
+            "started_repeats"),
         "executed_repeats": (verdict.get("repeat_stats") or {}).get(
             "executed_repeats"),
+        "completed_repeats": (verdict.get("repeat_stats") or {}).get(
+            "completed_repeats"),
+        "missing_repeats": (verdict.get("repeat_stats") or {}).get(
+            "missing_repeats"),
+        "extra_repeats": (verdict.get("repeat_stats") or {}).get(
+            "extra_repeats"),
+        "baseline_trust": (verdict.get("repeat_stats") or {}).get(
+            "baseline_trust"),
+        "control_trust": (verdict.get("repeat_stats") or {}).get(
+            "control_trust"),
+        "config_consistency": (verdict.get("repeat_stats") or {}).get(
+            "config_consistency"),
         "sdc_count": (verdict.get("repeat_stats") or {}).get("sdc_count"),
         "valid_experiments": (verdict.get("repeat_stats") or {}).get(
             "valid_experiments"),
@@ -267,7 +476,10 @@ SUMMARY_COLS = [
     "baseline_value", "control_value", "inject_value", "inject_values",
     "injection_count", "activated", "propagated", "to_arch", "masked",
     "masked_reason", "normal_exit", "alarm", "simulator_clean", "checks_ok",
-    "planned_repeats", "executed_repeats", "sdc_count", "valid_experiments",
+    "planned_repeats", "started_repeats", "executed_repeats",
+    "completed_repeats", "missing_repeats", "extra_repeats",
+    "baseline_trust", "control_trust", "config_consistency",
+    "sdc_count", "valid_experiments",
     "invalid_experiments", "sdc_ratio_planned", "full_repeat_validation",
     "numeric_consistent", "run_dir", "timestamp",
 ]

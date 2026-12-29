@@ -4,8 +4,21 @@ Every inject-N phase is classified on its own evidence (its own log, trace,
 output, config checks and numeric verification).  The first run's verdict is
 never reused for later runs.
 """
+import re
+
 ERROR_TOKENS = ("panic", "fatal", "traceback", "simexception",
                 "assertion failed", "sigsegv", "aborted")
+PHASE_RE = re.compile(r"^inject-(\d+)$")
+
+
+def _phase_index(phase):
+    """Parse a canonical inject-N phase name; None if malformed."""
+    m = PHASE_RE.match(str(phase or ""))
+    if not m:
+        return None
+    if str(int(m.group(1))) != m.group(1):
+        return None
+    return int(m.group(1))
 
 
 def _anon(snap):
@@ -107,6 +120,7 @@ def classify_phase(case, phase, snaps, chains, comparison, consistency,
                 "priority_rule": "missing inject run",
                 "reasons": ["缺少该注入阶段运行结果"],
                 "checks": {}, "numeric_consistent": None,
+                "present": False, "normal_exit": None,
                 "config_conflicts": []}
     chain = chains.get(phase, {})
     prop = chain.get("propagation", {})
@@ -127,6 +141,7 @@ def classify_phase(case, phase, snaps, chains, comparison, consistency,
              "config_conflicts": phase_conflicts,
              "baseline_trust": shared["baseline_trust"],
              "control_trust": shared["control_trust"],
+             "present": True, "normal_exit": obs["normal_exit"],
              "numeric_consistent": num.get("consistent"),
              "evidence_level": num.get("evidence_level")}
         if extra:
@@ -250,19 +265,57 @@ VALID_CLASSES = ("SDC", "MASKED", "DETECTED")
 
 
 def aggregate_session(case, per_runs, executed_phases, planned,
-                      integrity, consistency, snaps=None, comparison=None):
-    """Aggregate per-run verdicts into session verdict + reproduction rates."""
+                      integrity, consistency, snaps=None, comparison=None,
+                      audit=None, started_repeats="UNKNOWN"):
+    """Aggregate per-run verdicts into session verdict + reproduction rates.
+
+    Phase identities come from the real phase names, never from list
+    position.  Planned phase set minus actual phase set gives missing
+    repeats; unexpected real phase numbers are recorded as extra repeats
+    and never enter the planned numerator.
+    """
     planned = int(planned or len(executed_phases) or 1)
-    n_exec = len(executed_phases)
-    runs = list(per_runs)
-    for i in range(n_exec + 1, planned + 1):
-        runs.append({"phase": "inject-%d" % i,
-                     "classification": "INCONCLUSIVE",
-                     "priority_rule": "planned repeat missing",
-                     "reasons": ["计划重复次数为 %d，但缺少 inject-%d 目录/阶段"
-                                 % (planned, i)],
-                     "config_conflicts": [], "numeric_consistent": None,
-                     "evidence_level": None})
+    audit = audit or {}
+    orphan_phases = {o.get("phase") for o in audit.get("orphan_logs") or []}
+    by_idx, unparsed = {}, []
+    for r in per_runs:
+        idx = _phase_index(r.get("phase"))
+        if idx is None or idx in by_idx:
+            unparsed.append(r.get("phase"))
+            continue
+        rec = dict(r)
+        rec["present"] = True
+        rec["expected_index"] = idx
+        by_idx[idx] = rec
+    planned_idx = set(range(1, planned + 1))
+    actual_idx = set(by_idx)
+    missing_idx = sorted(planned_idx - actual_idx)
+    extra_idx = sorted(actual_idx - planned_idx)
+    runs = []
+    for i in range(1, planned + 1):
+        if i in by_idx:
+            runs.append(by_idx[i])
+        else:
+            ph = "inject-%d" % i
+            runs.append({
+                "phase": ph, "classification": "INCONCLUSIVE",
+                "priority_rule": "missing planned repeat",
+                "reasons": ["计划重复次数为 %d，但缺少 %s 目录/阶段"
+                            % (planned, ph)],
+                "present": False, "expected_index": i,
+                "has_log": ph in orphan_phases,
+                "config_conflicts": [], "numeric_consistent": None,
+                "evidence_level": None, "normal_exit": None,
+            })
+    extra_phases = []
+    for idx in extra_idx:
+        rec = by_idx[idx]
+        rec["extra"] = True
+        extra_phases.append(rec["phase"])
+        runs.append(rec)
+    illegal_entries = audit.get("illegal_entries") or []
+    duplicate_entries = audit.get("duplicate_entries") or []
+    malformed = bool(unparsed or illegal_entries or duplicate_entries)
     classes = [r["classification"] for r in runs]
     reasons = []
     base_c, ctrl_c, session_conflicts = _shared_conflicts(consistency)
@@ -295,10 +348,28 @@ def aggregate_session(case, per_runs, executed_phases, planned,
                                "%s expected=%r actual=%r" %
                                (c.get("name"), c.get("expected"),
                                 c.get("actual")) for c in cs)))
-    complete = n_exec == planned
-    if not complete:
+    if missing_idx:
+        reasons.append("缺失计划轮次: %s" %
+                       ", ".join("inject-%d" % i for i in missing_idx))
+    if extra_idx:
+        reasons.append("存在超出计划次数的额外注入阶段: %s" %
+                       ", ".join("inject-%d" % i for i in extra_idx))
+    if illegal_entries:
+        reasons.append("非法注入阶段目录/条目: %s" %
+                       ", ".join(str(x.get("entry") if isinstance(x, dict)
+                                     else x) for x in illegal_entries))
+    if duplicate_entries:
+        reasons.append("重复的注入阶段编号: %s" %
+                       ", ".join(sorted({d.get("phase", "")
+                                         for d in duplicate_entries})))
+    if unparsed:
+        reasons.append("无法识别的注入阶段编号: %s" % ", ".join(
+            str(x) for x in unparsed))
+    complete = (not missing_idx and not extra_idx and not malformed and
+                len(by_idx) == planned)
+    if not complete and not missing_idx and not extra_idx:
         reasons.append("计划重复次数 %d 与实际执行次数 %d 不一致" %
-                       (planned, n_exec))
+                       (planned, len(by_idx)))
     mixed = len(set(classes)) > 1
     if mixed:
         reasons.append("各次重复运行分类不一致: %s" %
@@ -306,7 +377,7 @@ def aggregate_session(case, per_runs, executed_phases, planned,
                                  for r in runs))
     kind = None
     if not shared_conflicts and not config_failed and not integrity_fail \
-            and complete and not mixed:
+            and complete and not mixed and not malformed:
         kind = classes[0]
         reasons.append("全部 %d 次重复运行独立验收均为 %s" % (planned, kind))
     else:
@@ -314,20 +385,37 @@ def aggregate_session(case, per_runs, executed_phases, planned,
         if not reasons:
             reasons.append("重复运行未能全部通过完整独立验收")
     sdc_n = sum(1 for c in classes if c == "SDC")
+    sdc_planned_n = sum(1 for r in runs
+                        if not r.get("extra") and
+                        r["classification"] == "SDC")
     masked_n = sum(1 for c in classes if c == "MASKED")
     detected_n = sum(1 for c in classes if c == "DETECTED")
     valid_n = sum(1 for c in classes if c in VALID_CLASSES)
     invalid_n = len(classes) - valid_n
+    completed_n = sum(1 for r in runs
+                      if r.get("present") and r.get("normal_exit") is True)
     full = (complete and not mixed and not shared_conflicts and
-            not config_failed and not integrity_fail and
+            not config_failed and not integrity_fail and not malformed and
             kind in VALID_CLASSES)
     stats = {
         "planned_repeats": planned,
-        "executed_repeats": n_exec,
+        "started_repeats": started_repeats,
+        "executed_repeats": len(by_idx),
+        "completed_repeats": completed_n,
         "total_records": len(runs),
+        "missing_repeats": len(missing_idx),
+        "missing_phases": ["inject-%d" % i for i in missing_idx],
+        "extra_repeats": len(extra_idx),
+        "extra_phases": extra_phases,
+        "illegal_phase_entries": len(illegal_entries) + len(unparsed),
+        "duplicate_phase_entries": len(duplicate_entries),
+        "planned_phase_set": ["inject-%d" % i
+                              for i in range(1, planned + 1)],
+        "actual_phase_set": ["inject-%d" % i for i in sorted(actual_idx)],
         "valid_experiments": valid_n,
         "invalid_experiments": invalid_n,
         "sdc_count": sdc_n,
+        "sdc_count_planned": sdc_planned_n,
         "masked_count": masked_n,
         "detected_count": detected_n,
         "simulator_error_count": classes.count("SIMULATOR_ERROR"),
@@ -335,8 +423,8 @@ def aggregate_session(case, per_runs, executed_phases, planned,
         "not_injected_count": classes.count("NOT_INJECTED"),
         "crash_count": classes.count("CRASH"),
         "hang_count": classes.count("HANG"),
-        "sdc_ratio_planned": "%.0f/%d" % (sdc_n, planned),
-        "sdc_to_planned": (sdc_n / planned if planned else None),
+        "sdc_ratio_planned": "%.0f/%d" % (sdc_planned_n, planned),
+        "sdc_to_planned": (sdc_planned_n / planned if planned else None),
         "sdc_to_valid": (sdc_n / valid_n if valid_n else None),
         "complete_repeats": complete,
         "all_repeats_valid": invalid_n == 0 and complete,
@@ -346,12 +434,26 @@ def aggregate_session(case, per_runs, executed_phases, planned,
         "control_trust": shared["control_trust"],
         "config_consistency": shared["config_consistency"],
     }
+    primary = None
+    present_phases = [by_idx[i]["phase"] for i in sorted(by_idx)]
+    if present_phases:
+        primary = present_phases[0]
+    elif runs:
+        primary = "inject-1"
     return {
         "schema": "midterm-demo-session-verdict-v1",
         "case": case.get("id"), "unit": case.get("unit"),
         "model": case.get("model"), "classification": kind,
-        "primary_phase": "inject-1" if runs else None,
+        "primary_phase": primary,
         "priority_rule": ("all repeated injections independently verified"
                           if full else "session aggregation / conflict"),
         "reasons": reasons, "repeat_stats": stats, "shared": shared,
+        "phase_mapping": {
+            "planned": ["inject-%d" % i for i in range(1, planned + 1)],
+            "actual": ["inject-%d" % i for i in sorted(actual_idx)],
+            "missing": ["inject-%d" % i for i in missing_idx],
+            "extra": extra_phases,
+            "malformed": malformed,
+        },
+        "runs": runs,
     }

@@ -408,6 +408,52 @@ def check_session(case, snaps, inject_phases, session_dir, run_meta):
     return checks
 
 
+def merge_extra_checks(consistency, per_phase_extra, session_extra):
+    """Merge phase-mapping audit checks and recompute conflicts/consistent.
+
+    Existing checks are preserved; identical checks are not duplicated so a
+    repeated analysis of the same directory stays idempotent.
+    """
+    def _key(c):
+        return (c.get("name"), c.get("source"), str(c.get("expected")),
+                str(c.get("actual")))
+
+    phases = consistency.setdefault("phases", {})
+    for ph, extra in (per_phase_extra or {}).items():
+        if not extra:
+            continue
+        bucket = phases.setdefault(ph, [])
+        seen = {_key(c) for c in bucket}
+        for c in extra:
+            rec = {k: c[k] for k in ("name", "expected", "actual", "source",
+                                     "ok") if k in c}
+            rec.setdefault("ok", False)
+            if _key(rec) not in seen:
+                bucket.append(rec)
+                seen.add(_key(rec))
+    if session_extra:
+        session = consistency.setdefault("session_checks", [])
+        seen = {_key(c) for c in session}
+        for c in session_extra:
+            rec = {k: c[k] for k in ("name", "expected", "actual", "source",
+                                     "ok") if k in c}
+            rec.setdefault("ok", False)
+            if _key(rec) not in seen:
+                session.append(rec)
+                seen.add(_key(rec))
+    conflicts = []
+    for p, cs in (consistency.get("phases") or {}).items():
+        for c in cs:
+            if c.get("ok") is False:
+                conflicts.append({"phase": p, **c})
+    for c in consistency.get("session_checks") or []:
+        if c.get("ok") is False:
+            conflicts.append({"phase": "session", **c})
+    consistency["conflicts"] = conflicts
+    consistency["consistent"] = not conflicts
+    return consistency
+
+
 def consistency_report(case, snaps, chains, inject_phases, session_dir,
                        run_meta):
     per_phase = {}
@@ -486,13 +532,16 @@ def verify_evidence_manifest(session_dir):
     relocated = False
     for phase, info in (manifest.get("phases") or {}).items():
         rec_dir = Path(info.get("run_dir") or "")
-        run_dir = rec_dir
-        if not run_dir.exists() or str(run_dir) != str(session_dir / phase):
-            cand = session_dir / phase
-            if cand.exists():
-                run_dir = cand
-                if str(cand) != str(rec_dir):
-                    relocated = True
+        expected_dir = session_dir / phase
+        if str(rec_dir) == str(expected_dir):
+            run_dir = rec_dir
+        else:
+            # always verify against the current session location so a
+            # relocated session still validates, and a missing phase in the
+            # current session cannot silently fall back to an old path.
+            run_dir = expected_dir
+            if expected_dir.exists():
+                relocated = True
         for name, digest in (info.get("files") or {}).items():
             if name.startswith("log:"):
                 fp = session_dir / "logs" / name[4:]
