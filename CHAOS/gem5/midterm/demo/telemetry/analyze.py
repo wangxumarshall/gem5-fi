@@ -43,7 +43,8 @@ def _evaluate(case, snaps, chains, comparison, inject_phases, session_dir,
         per_runs.append(classify_phase(case, ph, snaps, chains, comparison,
                                        consistency, numeric, integrity, ref))
     session_verdict = aggregate_session(case, per_runs, inject_phases,
-                                        planned, integrity, consistency)
+                                        planned, integrity, consistency,
+                                        snaps=snaps, comparison=comparison)
     return consistency, integrity, numeric, causality, per_runs, \
         session_verdict
 

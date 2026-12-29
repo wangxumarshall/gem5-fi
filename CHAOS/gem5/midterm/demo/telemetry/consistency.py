@@ -12,6 +12,9 @@ ENV_ENABLE_KEYS = ("IEX_FAULT_ENABLED", "IFU_FAULT_ENABLED", "FI_ENABLE",
                    "CACHEFI_MODE", "DISP_ROLE", "RFWB_MODE", "RNU_ROLE")
 OBJ_ENABLE_KEYS = ("mutationEnabled", "faultEnabled", "mmuFaultEnable")
 OBJ_DISABLE_KEYS = ("countOnly",)
+SIM_ANOMALY_RE = re.compile(
+    r"panic|fatal|Traceback|SimException|assertion failed|SIGSEGV|Aborted|"
+    r"exited with code 1", re.IGNORECASE)
 
 
 def _sha256(path):
@@ -161,17 +164,29 @@ def check_phase(case, phase, snap, chains):
     if phase == "baseline" and sel.get("unit") == "off":
         checks.append(_check("phase %s unit" % phase,
                              ["off", unit], sel.get("unit"), src, ok=True))
+        # unit=off baseline ignores model (simulator default); not a conflict
+        checks.append(_check("phase %s model" % phase, ["off", model],
+                             str(sel.get("model")), src, ok=True))
     else:
         checks.append(_check("phase %s unit" % phase, unit,
                              sel.get("unit"), src))
-    checks.append(_check("phase %s model" % phase, model,
-                         str(sel.get("model")), src))
+        checks.append(_check("phase %s model" % phase, model,
+                             str(sel.get("model")), src))
     enabled, contradictions = _enable_state(snap, phase)
     checks.append(_check("phase %s injection switch consistent" % phase,
                          [], contradictions, src, ok=not contradictions))
     if phase in ("baseline", "control") and snap.get("inject_count", 0) > 0:
         checks.append(_check("phase %s no injection events" % phase, 0,
                              snap.get("inject_count"), "raw trace", ok=False))
+    if phase in ("baseline", "control"):
+        # baseline/control logs must be free of simulator anomalies even when
+        # the baseline runs with unit=off (snapshot skips anomaly scan then).
+        anoms = set(snap.get("anomalies") or [])
+        for m in SIM_ANOMALY_RE.finditer(snap.get("log_text") or ""):
+            anoms.add(m.group(0))
+        anoms = sorted(anoms)
+        checks.append(_check("phase %s simulator clean" % phase, [], anoms,
+                             "gem5 log", ok=not anoms))
     # configured trace file must live inside the same phase directory
     env = sel.get("env") or {}
     obj = _first_obj(snap)
@@ -324,6 +339,27 @@ def check_session(case, snaps, inject_phases, session_dir, run_meta):
     if gsha and meta_gsha and meta_gsha not in ("x", "test"):
         checks.append(_check("gem5 sha256 matches run meta", meta_gsha, gsha,
                              "gem5 binary", ok=str(meta_gsha) == gsha))
+    # platform identity across phases
+    plats = {p: (snaps[p].get("selection") or {}).get("platform")
+             for p in phases}
+    pvals = set(str(v) for v in plats.values())
+    checks.append(_check("session platform identical across phases", True,
+                         sorted(pvals) if len(pvals) <= 1 else sorted(pvals),
+                         "selection.json platform", ok=len(pvals) <= 1))
+    # configured injection target must match between control and every inject
+    # phase (baseline runs with unit=off and has no target configuration).
+    targets = {p: _configured_target(snaps[p]) for p in phases
+               if p != "baseline"}
+    targets = {p: t for p, t in targets.items() if t is not None}
+    if len(targets) >= 2:
+        ref_p = next((p for p in inject_phases if p in targets),
+                     next(iter(targets)))
+        for p, t in targets.items():
+            if p == ref_p:
+                continue
+            checks.append(_check("phase %s target config matches %s" %
+                                 (p, ref_p), targets[ref_p], t,
+                                 "selection.json target"))
     # config.ini comparable structure across phases (allowlisted diff)
     norm = {}
     for p in phases:
