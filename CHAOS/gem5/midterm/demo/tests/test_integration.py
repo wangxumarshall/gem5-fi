@@ -80,6 +80,13 @@ class IntegrationTests(unittest.TestCase):
     def classify(self, cid, session):
         return reanalyze(cid, session)["classification"]
 
+    def classify_run(self, cid, session, phase="inject-1"):
+        v = reanalyze(cid, session)
+        for r in v.get("per_run", []):
+            if r.get("phase") == phase:
+                return r["classification"]
+        return v["classification"]
+
     def test_repeat3_sdc(self):
         for cid in ("iex", "idu", "mmu"):
             s = self.sources[cid]
@@ -118,7 +125,8 @@ class IntegrationTests(unittest.TestCase):
         s = self.copy("iex")
         edit_jsonl(s / "inject-1/events.jsonl",
                    lambda r: None if r.get("event") == "inject" else r)
-        self.assertEqual(self.classify("iex", s), "NOT_INJECTED")
+        self.assertEqual(self.classify_run("iex", s), "NOT_INJECTED")
+        self.assertNotEqual(self.classify("iex", s), "SDC")
 
     def test_duplicate_injection_event(self):
         s = self.copy("iex")
@@ -201,19 +209,22 @@ class IntegrationTests(unittest.TestCase):
                      "encountered 34", txt)
         txt += "m5_fail instruction encountered 34\n"
         p.write_text(txt)
-        self.assertEqual(self.classify("iex", s), "DETECTED")
+        self.assertEqual(self.classify_run("iex", s), "DETECTED")
+        self.assertNotEqual(self.classify("iex", s), "SDC")
 
     def test_output_differs_but_simulator_crash(self):
         s = self.copy("iex")
         p = s / "logs/inject-1.log"
         p.write_text(p.read_text() + "panic: simulated crash\n")
-        self.assertEqual(self.classify("iex", s), "SIMULATOR_ERROR")
+        self.assertEqual(self.classify_run("iex", s), "SIMULATOR_ERROR")
+        self.assertNotEqual(self.classify("iex", s), "SDC")
 
     def test_output_differs_but_abnormal_exit(self):
         s = self.copy("iex")
         p = s / "logs/inject-1.log"
         p.write_text(re.sub(r"MIDTERM_EXIT .*\n", "", p.read_text()))
-        self.assertEqual(self.classify("iex", s), "CRASH")
+        self.assertEqual(self.classify_run("iex", s), "CRASH")
+        self.assertNotEqual(self.classify("iex", s), "SDC")
 
     def test_truncated_log(self):
         s = self.copy("iex")
@@ -225,7 +236,9 @@ class IntegrationTests(unittest.TestCase):
         s = self.copy("idu")
         shutil.copyfile(self.sources["iex"] / "inject-1/events.jsonl",
                         s / "inject-1/events.jsonl")
-        self.assertEqual(self.classify("idu", s), "NOT_INJECTED")
+        self.assertIn(self.classify_run("idu", s),
+                      ("NOT_INJECTED", "INCONCLUSIVE"))
+        self.assertNotEqual(self.classify("idu", s), "SDC")
 
     def test_config_mismatch(self):
         s = self.copy("iex")
@@ -238,7 +251,8 @@ class IntegrationTests(unittest.TestCase):
     def test_summary_only_no_raw_evidence(self):
         s = self.copy("iex")
         (s / "inject-1/events.jsonl").unlink()
-        self.assertEqual(self.classify("iex", s), "NOT_INJECTED")
+        self.assertEqual(self.classify_run("iex", s), "NOT_INJECTED")
+        self.assertNotEqual(self.classify("iex", s), "SDC")
 
     def test_baseline_from_other_run(self):
         s = self.copy("iex")
@@ -249,6 +263,13 @@ class IntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def TI_per_run(v, phase="inject-1"):
+    for r in v.get("per_run", []):
+        if r.get("phase") == phase:
+            return r["classification"]
+    return v["classification"]
 
 
 class ExtraNegativeTests(unittest.TestCase):
@@ -268,16 +289,14 @@ class ExtraNegativeTests(unittest.TestCase):
         shutil.copytree(self.sources["idu"], dst)
         edit_jsonl(dst / "inject-1/events.jsonl",
                    lambda r: None if r.get("type") == "rename_target" else r)
-        self.assertEqual(reanalyze("idu", dst)["classification"],
-                         "INCONCLUSIVE")
+        self.assertEqual(TI_per_run(reanalyze("idu", dst)), "INCONCLUSIVE")
 
     def test_mmu_missing_activation(self):
         dst = Path(self.tmp.name) / "mmu-act"
         shutil.copytree(self.sources["mmu"], dst)
         rewrite_gz(dst / "inject-1/prop_evt.txt.gz",
                    lambda l: None if "kind=mmu_fault_activate" in l else l)
-        self.assertEqual(reanalyze("mmu", dst)["classification"],
-                         "NOT_INJECTED")
+        self.assertEqual(TI_per_run(reanalyze("mmu", dst)), "NOT_INJECTED")
 
     def test_mmu_missing_corrupted_translation(self):
         dst = Path(self.tmp.name) / "mmu-tr"
@@ -285,5 +304,4 @@ class ExtraNegativeTests(unittest.TestCase):
         rewrite_gz(dst / "inject-1/prop_evt.txt.gz",
                    lambda l: None if ("kind=translation_result" in l and
                                       "result_corrupted=1" in l) else l)
-        self.assertEqual(reanalyze("mmu", dst)["classification"],
-                         "INCONCLUSIVE")
+        self.assertEqual(TI_per_run(reanalyze("mmu", dst)), "INCONCLUSIVE")

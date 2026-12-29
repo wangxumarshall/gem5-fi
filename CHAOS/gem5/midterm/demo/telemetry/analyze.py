@@ -6,8 +6,12 @@ from pathlib import Path
 
 from adapters import snapshot as take_snapshot, unit_chain
 from classifier.verdict import classify
+from classifier.per_run import classify_phase, aggregate_session
 from .normalize import normalize_event, build_telemetry
 from .comparison import build_comparison
+from .consistency import (consistency_report, build_evidence_manifest,
+                          verify_evidence_manifest)
+from .numeric import numeric_verification, causality_checks
 
 
 def _dump(path, obj):
@@ -17,6 +21,53 @@ def _dump(path, obj):
 
 def _snap_with_log(run_dir, log_path=None):
     return take_snapshot(run_dir, log_path)
+
+
+def _reference_value(case, comparison):
+    v = case.get("expected_value")
+    if v is not None:
+        return v
+    return (comparison.get("reference") or {}).get("value")
+
+
+def _evaluate(case, snaps, chains, comparison, inject_phases, session_dir,
+              run_meta, planned):
+    consistency = consistency_report(case, snaps, chains, inject_phases,
+                                     session_dir, run_meta)
+    integrity = verify_evidence_manifest(session_dir)
+    ref = _reference_value(case, comparison)
+    numeric = numeric_verification(case, snaps, chains, inject_phases, ref)
+    causality = causality_checks(case, snaps, chains, numeric, inject_phases)
+    per_runs = []
+    for ph in inject_phases:
+        per_runs.append(classify_phase(case, ph, snaps, chains, comparison,
+                                       consistency, numeric, integrity, ref))
+    session_verdict = aggregate_session(case, per_runs, inject_phases,
+                                        planned, integrity, consistency)
+    return consistency, integrity, numeric, causality, per_runs, \
+        session_verdict
+
+
+def _legacy_verdict(case, snaps, chains, comparison, inject_phases,
+                    consistency, numeric, per_runs, session_verdict):
+    """Compatibility verdict.json: session classification + per-run detail."""
+    v = dict(session_verdict)
+    v["classification"] = session_verdict["classification"]
+    v["checks"] = dict(comparison.get("checks", {}))
+    v["checks"]["config_consistent"] = consistency.get("consistent", False)
+    v["checks"]["evidence_integrity"] = \
+        (session_verdict.get("repeat_stats", {}).get("evidence_integrity")
+         != "FAIL")
+    v["per_run"] = per_runs
+    v["repeat_stats"] = session_verdict.get("repeat_stats", {})
+    v["numeric_consistent"] = {
+        p: (numeric.get("phases", {}).get(p) or {}).get("consistent")
+        for p in inject_phases}
+    existing = {r["classification"] for r in per_runs}
+    if len(existing) == 1 and per_runs:
+        v["priority_rule"] = per_runs[0].get("priority_rule",
+                                             v.get("priority_rule"))
+    return v
 
 
 def analyze_session(case, session_dir, dirs, run_meta):
@@ -50,23 +101,20 @@ def analyze_session(case, session_dir, dirs, run_meta):
             if norm:
                 facts["pa_normal"] = norm[-1].get("pa")
     comparison = build_comparison(case, snaps, chains, inject_phases)
-    config_ok = True
-    for ph in inject_phases:
-        if snaps[ph]["unit"] != case.get("unit") or \
-                str(snaps[ph]["model"]) != str(case.get("model")):
-            config_ok = False
-    if "control" in snaps and (
-            snaps["control"]["unit"] != case.get("unit") or
-            snaps["control"]["inject"]):
-        config_ok = False
-    if "baseline" in snaps and snaps["baseline"]["inject"]:
-        config_ok = False
-    if "control" in snaps and "baseline" in snaps:
-        if (snaps["control"]["selection"].get("platform") !=
-                snaps["baseline"]["selection"].get("platform")):
-            config_ok = False
-    comparison["checks"]["config_consistent"] = config_ok
-    verdict = classify(case, snaps, chains, comparison, inject_phases)
+    if run_meta.get("write_manifest") and \
+            not (session_dir / "evidence_manifest.json").exists():
+        build_evidence_manifest(session_dir, snaps, run_meta)
+    planned = (run_meta.get("planned_repeats") or case.get("repeats") or
+               len(inject_phases) or 1)
+    consistency, integrity, numeric, causality, per_runs, session_v = \
+        _evaluate(case, snaps, chains, comparison, inject_phases, session_dir,
+                  run_meta, planned)
+    comparison["checks"]["config_consistent"] = consistency.get(
+        "consistent", False)
+    comparison["checks"]["evidence_integrity"] = \
+        integrity.get("status") != "FAIL"
+    verdict = _legacy_verdict(case, snaps, chains, comparison, inject_phases,
+                              consistency, numeric, per_runs, session_v)
 
     # manifest.json
     manifest = {
@@ -98,9 +146,20 @@ def analyze_session(case, session_dir, dirs, run_meta):
             } for ph, s in snaps.items()
         },
         "evidence_paths": [str(Path(s["run_dir"])) for s in snaps.values()],
+        "per_run_verdicts": [
+            {"phase": r["phase"], "classification": r["classification"]}
+            for r in per_runs],
+        "repeat_stats": session_v.get("repeat_stats"),
+        "session_classification": session_v["classification"],
         "derived_files": ["manifest.json", "telemetry.json", "events.jsonl",
                           "propagation.json", "comparison.json",
-                          "verdict.json", "summary.csv"],
+                          "verdict.json", "summary.csv",
+                          "session_verdict.json", "repeat_verdicts.json",
+                          "repeat_results.csv", "config_consistency.json",
+                          "evidence_integrity.json",
+                          "numeric_verification.json",
+                          "causality_checks.json",
+                          "evidence_manifest.json"],
     }
     _dump(session_dir / "manifest.json", manifest)
 
@@ -117,6 +176,23 @@ def analyze_session(case, session_dir, dirs, run_meta):
     })
     _dump(session_dir / "comparison.json", comparison)
     _dump(session_dir / "verdict.json", verdict)
+    _dump(session_dir / "session_verdict.json", session_v)
+    _dump(session_dir / "repeat_verdicts.json", {
+        "schema": "midterm-demo-repeat-verdicts-v1",
+        "case": case["id"], "planned_repeats": planned,
+        "executed_repeats": len(inject_phases),
+        "session_classification": session_v["classification"],
+        "repeat_stats": session_v["repeat_stats"],
+        "runs": per_runs,
+    })
+    if run_meta.get("write_manifest"):
+        integrity = verify_evidence_manifest(session_dir)
+    _dump(session_dir / "config_consistency.json", consistency)
+    _dump(session_dir / "evidence_integrity.json", integrity)
+    _dump(session_dir / "numeric_verification.json", numeric)
+    _dump(session_dir / "causality_checks.json", causality)
+    write_repeat_csv(session_dir / "repeat_results.csv", case, per_runs,
+                     numeric, session_v)
 
     # unified events.jsonl (all phases, with provenance)
     with (session_dir / "events.jsonl").open("w") as fh:
@@ -165,6 +241,21 @@ def summarize_case(case, session_dir, snaps, comparison, verdict, run_meta):
         "simulator_clean": not (snap["anomalies"] if snap else []),
         "checks_ok": all(bool(v) for k, v in checks.items()
                          if isinstance(v, bool)),
+        "planned_repeats": (verdict.get("repeat_stats") or {}).get(
+            "planned_repeats"),
+        "executed_repeats": (verdict.get("repeat_stats") or {}).get(
+            "executed_repeats"),
+        "sdc_count": (verdict.get("repeat_stats") or {}).get("sdc_count"),
+        "valid_experiments": (verdict.get("repeat_stats") or {}).get(
+            "valid_experiments"),
+        "invalid_experiments": (verdict.get("repeat_stats") or {}).get(
+            "invalid_experiments"),
+        "sdc_ratio_planned": (verdict.get("repeat_stats") or {}).get(
+            "sdc_ratio_planned"),
+        "full_repeat_validation": (verdict.get("repeat_stats") or {}).get(
+            "full_repeat_validation"),
+        "numeric_consistent": (verdict.get("numeric_consistent") or {}).get(
+            primary),
         "run_dir": str(session_dir),
         "timestamp": run_meta.get("finished"),
     }
@@ -175,7 +266,9 @@ SUMMARY_COLS = [
     "baseline_value", "control_value", "inject_value", "inject_values",
     "injection_count", "activated", "propagated", "to_arch", "masked",
     "masked_reason", "normal_exit", "alarm", "simulator_clean", "checks_ok",
-    "run_dir", "timestamp",
+    "planned_repeats", "executed_repeats", "sdc_count", "valid_experiments",
+    "invalid_experiments", "sdc_ratio_planned", "full_repeat_validation",
+    "numeric_consistent", "run_dir", "timestamp",
 ]
 
 
@@ -185,6 +278,31 @@ def write_summary_csv(path, rows):
         w.writeheader()
         for r in rows:
             w.writerow(r)
+
+
+REPEAT_COLS = ["case_id", "phase", "classification", "numeric_consistent",
+               "evidence_level", "expected_faulty_output", "observed_output",
+               "observed_path", "config_conflict_count", "reason"]
+
+
+def write_repeat_csv(path, case, per_runs, numeric, session_v):
+    with Path(path).open("w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=REPEAT_COLS)
+        w.writeheader()
+        for r in per_runs:
+            ph = r.get("phase")
+            num = (numeric.get("phases") or {}).get(ph, {})
+            w.writerow({
+                "case_id": case.get("id"), "phase": ph,
+                "classification": r.get("classification"),
+                "numeric_consistent": num.get("consistent"),
+                "evidence_level": num.get("evidence_level"),
+                "expected_faulty_output": num.get("expected_faulty_output"),
+                "observed_output": num.get("observed_output"),
+                "observed_path": num.get("observed_path"),
+                "config_conflict_count": len(r.get("config_conflicts") or []),
+                "reason": "; ".join(r.get("reasons") or []),
+            })
 
 
 def analyze_single(run_dir, out_dir=None):
@@ -211,12 +329,18 @@ def analyze_single(run_dir, out_dir=None):
     snaps = {"inject-1": snap}
     chains = {"inject-1": chain}
     comparison = build_comparison(case, snaps, chains, ["inject-1"])
-    verdict = classify(case, snaps, chains, comparison, ["inject-1"])
     run_meta = {"run_id": "analyze-" + run_dir.name,
                 "git_commit": None, "gem5_sha256": None,
                 "workload_sha256": None, "started": None, "finished": None,
                 "duration_seconds": None, "commands": None, "params": None,
                 "seed": None, "logs": {}}
+    consistency, integrity, numeric, causality, per_runs, session_v = \
+        _evaluate(case, snaps, chains, comparison, ["inject-1"], out_dir,
+                  run_meta, 1)
+    comparison["checks"]["config_consistent"] = consistency.get(
+        "consistent", False)
+    verdict = _legacy_verdict(case, snaps, chains, comparison, ["inject-1"],
+                              consistency, numeric, per_runs, session_v)
     telemetry = build_telemetry(case, snaps, chains, comparison, verdict,
                                 run_meta)
     _dump(out_dir / "manifest.json", {
@@ -239,6 +363,18 @@ def analyze_single(run_dir, out_dir=None):
     })
     _dump(out_dir / "comparison.json", comparison)
     _dump(out_dir / "verdict.json", verdict)
+    _dump(out_dir / "session_verdict.json", session_v)
+    _dump(out_dir / "repeat_verdicts.json", {
+        "schema": "midterm-demo-repeat-verdicts-v1", "case": case["id"],
+        "planned_repeats": 1, "executed_repeats": 1,
+        "session_classification": session_v["classification"],
+        "repeat_stats": session_v["repeat_stats"], "runs": per_runs})
+    _dump(out_dir / "config_consistency.json", consistency)
+    _dump(out_dir / "evidence_integrity.json", integrity)
+    _dump(out_dir / "numeric_verification.json", numeric)
+    _dump(out_dir / "causality_checks.json", causality)
+    write_repeat_csv(out_dir / "repeat_results.csv", case, per_runs, numeric,
+                     session_v)
     with (out_dir / "events.jsonl").open("w") as fh:
         src = Path(snap["trace_path"]).name if snap["trace_path"] else ""
         for row in snap["rows"]:
