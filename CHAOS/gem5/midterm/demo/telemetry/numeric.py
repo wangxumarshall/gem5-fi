@@ -370,7 +370,8 @@ def _mmu_numeric(phase, snap, chain, sem, reference):
     # transaction consistency: lsu_request / response must carry same txn ids
     tr_id = act.get("translation_id")
     rq_id = act.get("request_id")
-    for kind in ("lsu_request", "memory_response"):
+    for kind in ("lsu_request", "memory_response", "rf_writeback",
+                 "consumer"):
         for r in snap.get("rows") or []:
             if r.get("kind") == kind and str(r.get("fault_id")) == str(
                     act.get("fault_id")):
@@ -378,8 +379,8 @@ def _mmu_numeric(phase, snap, chain, sem, reference):
                         None, "", tr_id):
                     conflicts.append("%s translation_id=%s != 激活 %s" %
                                      (kind, r.get("translation_id"), tr_id))
-                if rq_id is not None and r.get("request_id") not in (
-                        None, "", rq_id):
+                if kind != "consumer" and rq_id is not None and \
+                        r.get("request_id") not in (None, "", rq_id):
                     conflicts.append("%s request_id=%s != 激活 %s" %
                                      (kind, r.get("request_id"), rq_id))
                 if _hx(r.get("pa")) != corrupt_pa and \

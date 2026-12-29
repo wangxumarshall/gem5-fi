@@ -29,6 +29,9 @@ def _mut_factory(spec):
         if dst.exists():
             shutil.rmtree(dst)
         shutil.copytree(src, dst)
+        mp = dst / "evidence_manifest.json"
+        if mp.exists():
+            mp.unlink()
         if kind == "none":
             pass
         elif kind == "drop_inject":
@@ -116,14 +119,19 @@ def _mut_factory(spec):
             shutil.copyfile(latest_session("mmu") / "logs/baseline.log",
                             dst / "logs/baseline.log")
         v = TI.reanalyze(cid, dst)
-        actual = v["classification"]
+        per = next((r["classification"] for r in v.get("per_run", [])
+                    if r.get("phase") == "inject-1"), v["classification"])
+        session_cls = v["classification"]
+        actual = per
         if expected == "NOT_SDC":
-            conforms = actual != "SDC"
+            conforms = actual != "SDC" and session_cls != "SDC"
         else:
-            conforms = actual in expected.split("/")
+            conforms = actual in expected.split("/") and session_cls != "SDC"
+        reasons = "; ".join(v.get("reasons", []))
         return dict(test_id=tid, group="Demo", source_evidence=cid,
                     mutation=desc, expected=expected, actual_status=actual,
-                    actual_ok=conforms, errors="; ".join(v.get("reasons", [])),
+                    actual_ok=conforms,
+                    errors="session=%s; %s" % (session_cls, reasons),
                     conforms="YES" if conforms else "NO", fixture=str(dst))
 
     return run

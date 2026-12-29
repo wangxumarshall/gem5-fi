@@ -169,6 +169,23 @@ def check_phase(case, phase, snap, chains):
     enabled, contradictions = _enable_state(snap, phase)
     checks.append(_check("phase %s injection switch consistent" % phase,
                          [], contradictions, src, ok=not contradictions))
+    if phase in ("baseline", "control") and snap.get("inject_count", 0) > 0:
+        checks.append(_check("phase %s no injection events" % phase, 0,
+                             snap.get("inject_count"), "raw trace", ok=False))
+    # configured trace file must live inside the same phase directory
+    env = sel.get("env") or {}
+    obj = _first_obj(snap)
+    cfg_trace = None
+    for k in ("IEX_TRACE_FILE", "TRACE_FILE", "TRACE", "OUT"):
+        if k in env:
+            cfg_trace = env[k]
+    if cfg_trace is None:
+        cfg_trace = obj.get("traceFile")
+    if cfg_trace and str(cfg_trace).startswith("/"):
+        checks.append(_check("phase %s selection trace phase" % phase,
+                             phase, Path(cfg_trace).parent.name,
+                             "selection trace path",
+                             ok=Path(cfg_trace).parent.name == phase))
     # configured target PC / ordinal vs actual inject events
     cfg_pc = _configured_target(snap)
     cfg_ord = _configured_ordinal(snap)
@@ -414,8 +431,14 @@ def build_evidence_manifest(session_dir, snaps, run_meta):
 
 
 def verify_evidence_manifest(session_dir):
-    """Verify raw evidence against an existing manifest (never regenerates)."""
-    sp = Path(session_dir) / "evidence_manifest.json"
+    """Verify raw evidence against an existing manifest (never regenerates).
+
+    Paths are remapped relative to the current session directory so a
+    legitimate whole-session relocation still verifies, while any changed
+    raw file fails against the recorded digest.
+    """
+    session_dir = Path(session_dir)
+    sp = session_dir / "evidence_manifest.json"
     if not sp.exists():
         return {"schema": "midterm-demo-evidence-integrity-v1",
                 "manifest_present": False, "status": "unavailable",
@@ -424,14 +447,20 @@ def verify_evidence_manifest(session_dir):
     manifest = json.loads(sp.read_text())
     mismatches = []
     verified = 0
+    relocated = False
     for phase, info in (manifest.get("phases") or {}).items():
-        run_dir = Path(info.get("run_dir") or "")
+        rec_dir = Path(info.get("run_dir") or "")
+        run_dir = rec_dir
+        if not run_dir.exists() or str(run_dir) != str(session_dir / phase):
+            cand = session_dir / phase
+            if cand.exists():
+                run_dir = cand
+                if str(cand) != str(rec_dir):
+                    relocated = True
         for name, digest in (info.get("files") or {}).items():
             if name.startswith("log:"):
-                fp = Path(manifest.get("session_dir") or "") / "logs" / \
-                    name[4:]
+                fp = session_dir / "logs" / name[4:]
                 if not fp.exists():
-                    # log may live under run_dir's sibling logs dir
                     fp = run_dir.parent / "logs" / name[4:]
             else:
                 fp = run_dir / name
@@ -443,7 +472,7 @@ def verify_evidence_manifest(session_dir):
             else:
                 verified += 1
     return {"schema": "midterm-demo-evidence-integrity-v1",
-            "manifest_present": True,
+            "manifest_present": True, "relocated": relocated,
             "status": "PASS" if not mismatches else "FAIL",
             "reasons": ([] if not mismatches else
                         ["原始证据文件与运行结束时清单不一致"]),

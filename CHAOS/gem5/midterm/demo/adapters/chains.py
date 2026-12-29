@@ -468,6 +468,10 @@ def _mmu_chain(snap):
                      ("result_consumed", commit.get("result_consumed"))],
                     _src(snap, commit), [commit.get("event_id")],
                     "错误结果随 load 提交进入架构状态"))
+        if wb is None:
+            steps.append(_step(
+                4, "错误数据写回寄存器", "MISSING",
+                [("结果", "memory_response 已消费但缺少 rf_writeback 事件")]))
         cons = next((r for r in rows if r.get("kind") == "consumer"
                      and r.get("result_consumed") == "1"), None)
         if cons is not None:
@@ -521,7 +525,8 @@ def _mmu_chain(snap):
     summary = next((r for r in rows if r.get("kind") == "mmu_fault_summary"), {})
     consumed = summary.get("result_consumed") == "1" or \
         facts.get("response_event_id") is not None
-    propagated = consumed and facts.get("consumer_event_id") is not None
+    propagated = (consumed and facts.get("consumer_event_id") is not None
+                  and facts.get("writeback_event_id") is not None)
     masked = (not consumed) and (facts.get("clean_retry_event_id") is not None
                                  or summary.get("outcome") ==
                                  "activated_not_consumed")

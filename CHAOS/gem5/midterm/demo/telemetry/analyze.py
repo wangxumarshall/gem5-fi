@@ -316,6 +316,8 @@ def analyze_single(run_dir, out_dir=None):
     log = run_dir / "run.log"
     if not log.exists():
         sib = run_dir.parent / (run_dir.name + ".log")
+        if not sib.exists():
+            sib = run_dir.parent / "logs" / (run_dir.name + ".log")
         if sib.exists():
             log = sib
     snap = take_snapshot(run_dir, log if log.exists() else None)

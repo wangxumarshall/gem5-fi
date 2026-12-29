@@ -36,6 +36,12 @@ def rewrite_gz(path, fn):
         fh.writelines([l for l in out if l is not None])
 
 
+def drop_manifest(dst):
+    mp = Path(dst) / "evidence_manifest.json"
+    if mp.exists():
+        mp.unlink()
+
+
 def reanalyze(cid, session):
     session = Path(session)
     case = dict(CASES[cid])
@@ -75,6 +81,7 @@ class IntegrationTests(unittest.TestCase):
     def copy(self, cid):
         dst = Path(self.tmp.name) / (cid + "-" + self._testMethodName)
         shutil.copytree(self.sources[cid], dst)
+        drop_manifest(dst)
         return dst
 
     def classify(self, cid, session):
@@ -287,6 +294,7 @@ class ExtraNegativeTests(unittest.TestCase):
     def test_idu_missing_rename_target(self):
         dst = Path(self.tmp.name) / "idu-rename"
         shutil.copytree(self.sources["idu"], dst)
+        drop_manifest(dst)
         edit_jsonl(dst / "inject-1/events.jsonl",
                    lambda r: None if r.get("type") == "rename_target" else r)
         self.assertEqual(TI_per_run(reanalyze("idu", dst)), "INCONCLUSIVE")
@@ -294,6 +302,7 @@ class ExtraNegativeTests(unittest.TestCase):
     def test_mmu_missing_activation(self):
         dst = Path(self.tmp.name) / "mmu-act"
         shutil.copytree(self.sources["mmu"], dst)
+        drop_manifest(dst)
         rewrite_gz(dst / "inject-1/prop_evt.txt.gz",
                    lambda l: None if "kind=mmu_fault_activate" in l else l)
         self.assertEqual(TI_per_run(reanalyze("mmu", dst)), "NOT_INJECTED")
@@ -301,6 +310,7 @@ class ExtraNegativeTests(unittest.TestCase):
     def test_mmu_missing_corrupted_translation(self):
         dst = Path(self.tmp.name) / "mmu-tr"
         shutil.copytree(self.sources["mmu"], dst)
+        drop_manifest(dst)
         rewrite_gz(dst / "inject-1/prop_evt.txt.gz",
                    lambda l: None if ("kind=translation_result" in l and
                                       "result_corrupted=1" in l) else l)
