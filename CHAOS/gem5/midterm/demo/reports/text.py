@@ -372,6 +372,27 @@ def render_verdict(session_dir):
     out.append("判定理由:")
     for r in v.get("reasons", []):
         out.append("  - %s" % r)
+    pr = v.get("per_run") or []
+    if pr:
+        out.append("")
+        out.append(table(["注入阶段", "独立分类", "数值验证", "判定规则"], [
+            (r.get("phase"), r.get("classification"),
+             ("PASS" if r.get("numeric_consistent") else
+              ("N/A" if r.get("numeric_consistent") is None else "FAIL")),
+             r.get("priority_rule"))
+            for r in pr]))
+    st = v.get("repeat_stats") or {}
+    if st:
+        out.append("")
+        out.append(table(["复现统计", "值"], [
+            ("计划重复次数", st.get("planned_repeats")),
+            ("实际完成次数", st.get("executed_repeats")),
+            ("有效实验次数", st.get("valid_experiments")),
+            ("无效实验次数", st.get("invalid_experiments")),
+            ("SDC 复现次数", st.get("sdc_count")),
+            ("SDC 复现比例(对计划)", st.get("sdc_ratio_planned")),
+            ("完整重复验证", st.get("full_repeat_validation")),
+        ]))
     return "\n".join(out)
 
 
@@ -410,6 +431,36 @@ def render_results(sessions):
     for s in sessions:
         kinds[s["verdict"]] = kinds.get(s["verdict"], 0) + 1
     out.append("")
+    # distinguish session/mode/case/run counts from per-case summary rows
+    p = _json_or
+    import json as _json
+    from pathlib import Path as _P
+    sess_stats = []
+    for s in sessions:
+        rd = _P(s.get("run_dir") or "")
+        rv = _json_or(rd / "repeat_verdicts.json", None)
+        if rv and rv.get("repeat_stats"):
+            sess_stats.append(rv["repeat_stats"])
+    if sess_stats:
+        agg = lambda k: sum((x.get(k) or 0) for x in sess_stats)
+        out.append(table(["实验次数区分", "计数", "说明"], [
+            ("演示案例(会话)数量", len(sessions), "每个案例为一个会话"),
+            ("模式数量", len({(s["unit"], s["model"]) for s in sessions}),
+             "按单元/模型去重"),
+            ("基线运行次数", len(sessions), "每个会话 1 次 baseline"),
+            ("对照运行次数", len(sessions), "每个会话 1 次 control"),
+            ("计划注入尝试次数", agg("planned_repeats"), "各会话 repeats 之和"),
+            ("实际执行注入次数", agg("executed_repeats"), "实际存在 inject-N"),
+            ("有效实验次数", agg("valid_experiments"), "单次验收有效"),
+            ("无效实验次数", agg("invalid_experiments"), "异常/不完整"),
+            ("产生 SDC 次数", agg("sdc_count"), "按次独立统计"),
+            ("Masked 次数", agg("masked_count"), "按次独立统计"),
+            ("Detected 次数", agg("detected_count"), "按次独立统计"),
+            ("模拟器异常次数", agg("simulator_error_count"), "按次独立统计"),
+            ("证据不足(INCONCLUSIVE)次数", agg("inconclusive_count"),
+             "按次独立统计"),
+        ]))
+        out.append("")
     out.append(table(["统计项", "计数", "分母/说明"], [
         ("案例运行总数", total, "已完成的分析会话"),
         ("注入命中", inj, "总数=%d; 命中率=%s" % (
@@ -455,4 +506,133 @@ def render_job_header(case, run_meta, phases_status):
     out.append("")
     for line in phases_status:
         out.append(line)
+    return "\n".join(out)
+
+
+def _json_or(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def render_numeric(session_dir):
+    session_dir = Path(session_dir)
+    num = _json_or(session_dir / "numeric_verification.json", None)
+    if num is None:
+        return "未找到数值传播验证结果：%s" % session_dir
+    out = [title("数值传播一致性验证")]
+    for ph, rec in (num.get("phases") or {}).items():
+        if len(num.get("phases") or {}) > 1:
+            out.append(col("bold", "[%s]" % ph))
+        kv = [
+            ("正常中间结果", _fmt(rec.get("normal_intermediate"))),
+            ("实际故障中间结果", _fmt(rec.get("faulty_intermediate"))),
+            ("独立推导正常输出", _fmt(rec.get("expected_normal_output"))),
+            ("独立推导故障输出", _fmt(rec.get("expected_faulty_output"))),
+            ("程序实际输出", _fmt(rec.get("observed_output"))),
+            ("观测路径", rec.get("observed_path") or "N/A"),
+            ("数值传播一致性",
+             "PASS" if rec.get("consistent") else
+             ("N/A" if rec.get("verifiable") is False else "FAIL")),
+            ("传播关联证据等级", rec.get("evidence_level") or "N/A"),
+        ]
+        if rec.get("addend") is not None:
+            kv.append(("下游计算语义", "+%s (级别 %s)" % (
+                rec.get("addend"), rec.get("addend_level"))))
+        if rec.get("effective_pa"):
+            kv.append(("有效物理地址", rec.get("effective_pa")))
+        if rec.get("value_loaded") is not None:
+            kv.append(("读取数据(静态布局推导)",
+                       "%s (级别 %s)" % (rec.get("value_loaded"),
+                                         rec.get("data_value_level"))))
+        kv.append(("缺失证据", "; ".join(rec.get("missing_evidence") or [])
+                   or "无"))
+        kv.append(("冲突", "; ".join(rec.get("conflicts") or []) or "无"))
+        out.append(table(["项目", "值"], kv))
+        if rec.get("steps"):
+            out.append(table(["步骤", "等级", "计算/公式", "结果"],
+                             [(s.get("name"), s.get("level"),
+                               s.get("formula"), s.get("result"))
+                              for s in rec.get("steps")]))
+        out.append("")
+    return "\n".join(out)
+
+
+def render_repeats(session_dir):
+    session_dir = Path(session_dir)
+    rv = _json_or(session_dir / "repeat_verdicts.json", None)
+    if rv is None:
+        return "未找到逐次复现结果：%s" % session_dir
+    tele = _json_or(session_dir / "telemetry.json", {}) or {}
+    prop = _json_or(session_dir / "propagation.json", {}) or {}
+    num = _json_or(session_dir / "numeric_verification.json", {}) or {}
+    rows = []
+    for i, r in enumerate(rv.get("runs") or [], 1):
+        ph = r.get("phase")
+        tp = ((tele.get("phases") or {}).get(ph) or {})
+        inj = "PASS" if (tp.get("injection") or {}).get("actual_injection_count", 0) == 1 else "FAIL"
+        act = "PASS" if (tp.get("injection") or {}).get("activated") else "FAIL"
+        pr = ((prop.get("phases") or {}).get(ph) or {}).get("propagation") or {}
+        ptxt = "PASS" if pr.get("propagated") or pr.get("masked") else "FAIL"
+        nrec = (num.get("phases") or {}).get(ph) or {}
+        nv = ("PASS" if nrec.get("consistent") else
+              ("N/A" if nrec.get("verifiable") is False else "FAIL"))
+        alarm = ((tp.get("program") or {}).get("alarm")) or "无"
+        rows.append(["第%d次" % i, inj, act, ptxt, nv, alarm,
+                     r.get("classification")])
+    out = [title("典型 SDC 重复复现结果")]
+    out.append(table(["次数", "注入", "激活", "传播", "数值验证", "报警",
+                      "最终分类"], rows))
+    st = rv.get("repeat_stats") or {}
+    out.append("")
+    out.append(table(["统计项", "值"], [
+        ("计划重复次数", st.get("planned_repeats")),
+        ("实际完成次数", st.get("executed_repeats")),
+        ("有效实验次数", st.get("valid_experiments")),
+        ("无效实验次数", st.get("invalid_experiments")),
+        ("SDC 复现次数", st.get("sdc_count")),
+        ("SDC 复现比例(对计划)", st.get("sdc_ratio_planned")),
+        ("SDC 占有效实验比例",
+         ("%d/%d" % (st.get("sdc_count", 0),
+                     st.get("valid_experiments", 0))
+          if st.get("valid_experiments") else "N/A")),
+        ("完整重复验证", st.get("full_repeat_validation")),
+        ("证据完整性", st.get("evidence_integrity")),
+        ("会话最终分类", rv.get("session_classification")),
+    ]))
+    return "\n".join(out)
+
+
+def render_consistency(session_dir):
+    session_dir = Path(session_dir)
+    cc = _json_or(session_dir / "config_consistency.json", None)
+    ei = _json_or(session_dir / "evidence_integrity.json", None)
+    if cc is None and ei is None:
+        return "未找到配置一致性结果：%s" % session_dir
+    out = [title("配置与原始证据一致性核查")]
+    if cc is not None:
+        out.append("配置一致性: %s (冲突数 %d)" % (
+            "PASS" if cc.get("consistent") else "FAIL",
+            len(cc.get("conflicts") or [])))
+        if cc.get("conflicts"):
+            out.append(table(["阶段", "检查项", "预期", "实际", "来源"],
+                             [(c.get("phase"), c.get("name"),
+                               str(c.get("expected"))[:40],
+                               str(c.get("actual"))[:40], c.get("source"))
+                              for c in cc["conflicts"][:20]]))
+    if ei is not None:
+        out.append("")
+        out.append(table(["原始证据完整性", "值"], [
+            ("清单存在", ei.get("manifest_present")),
+            ("状态", ei.get("status")),
+            ("已校验文件数", ei.get("verified_files")),
+            ("不一致文件数", len(ei.get("mismatches") or [])),
+        ]))
+        if ei.get("mismatches"):
+            out.append(table(["阶段", "文件", "预期SHA256", "实际SHA256"],
+                             [(m.get("phase"), m.get("file"),
+                               str(m.get("expected_sha256"))[:16],
+                               str(m.get("actual_sha256"))[:16])
+                              for m in ei["mismatches"]]))
     return "\n".join(out)

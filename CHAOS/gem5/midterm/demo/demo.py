@@ -93,6 +93,21 @@ def cmd_verdict(a):
     print(T.render_verdict(p))
 
 
+def cmd_repeats(a):
+    p = _need_session(a.case, a.session)
+    print(T.render_repeats(p))
+
+
+def cmd_numeric(a):
+    p = _need_session(a.case, a.session)
+    print(T.render_numeric(p))
+
+
+def cmd_consistency(a):
+    p = _need_session(a.case, a.session)
+    print(T.render_consistency(p))
+
+
 def _all_sessions():
     rows = []
     for cid in ORDER:
@@ -282,6 +297,12 @@ def cmd_showcase(a):
     print()
     print(T.render_compare(sess_dir))
     print()
+    print(T.render_numeric(sess_dir))
+    _pause(a)
+    print()
+    print(T.render_repeats(sess_dir))
+    _pause(a)
+    print()
     print(T.render_propagation(sess_dir, verbose=a.verbose))
     _pause(a)
     print()
@@ -334,7 +355,8 @@ def main(argv=None):
     p = sub.add_parser("run")
     p.add_argument("--case", required=True)
     p.add_argument("--repeats", type=int)
-    for name in ("telemetry", "propagation", "compare", "verdict"):
+    for name in ("telemetry", "propagation", "compare", "verdict",
+                 "repeats", "numeric", "consistency"):
         p = sub.add_parser(name)
         p.add_argument("--case", required=True)
         p.add_argument("--session")
@@ -377,6 +399,8 @@ def main(argv=None):
              "smoke-all": cmd_smoke_all, "run": cmd_run,
              "telemetry": cmd_telemetry, "propagation": cmd_propagation,
              "compare": cmd_compare, "verdict": cmd_verdict,
+             "repeats": cmd_repeats, "numeric": cmd_numeric,
+             "consistency": cmd_consistency,
              "results": cmd_results, "run-all": cmd_run_all,
              "analyze": cmd_analyze, "showcase": cmd_showcase}
     if a.cmd == "export-catalog":
