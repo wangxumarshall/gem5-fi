@@ -231,10 +231,6 @@ class Fetch
     /** Sets pointer to branch address calculation stage and FTQ */
     void setBACandFTQPtr(BAC *bac_ptr, FTQ *ftq_ptr);
 
-    /** CHAOSBPU accessor (S8-4): expose the BAC so the injector can
-     *  self-attach via cpu.hh's bacAccess(). bac is otherwise private. */
-    BAC *getBAC() { return bac; }
-
     /** Initialize stage. */
     void startupStage();
 
@@ -513,6 +509,12 @@ class Fetch
 
     /** Whether or not the fetch buffer data is valid. */
     bool fetchBufferValid[MaxThreads];
+
+    /** [W5X3-OBS-0202c] Open MMU fetch-translation id for the line currently
+     * in fetchBuffer[tid] (0 = no faulted/observed fetch transaction). Set in
+     * finishTranslation, read in processCacheCompletion and buildInst. Pure
+     * observation: never changes fetch behaviour. */
+    uint64_t fetchBufferTxnId[MaxThreads];
 
     /** Size of instructions. */
     int instSize;

@@ -14,6 +14,7 @@
 #include "cpu/o3/regfile.hh"
 #include "cpu/o3/rename_map.hh"
 #include "arch/generic/isa.hh"
+#include "sim/sim_exit.hh"        // registerExitCallback (W2.5 CHAOS_L0 line)
 
 namespace gem5
 {
@@ -34,15 +35,14 @@ namespace gem5
           bit_flip_prob(0.9),
           stuck_at_zero_prob(0.05),
           stuck_at_one_prob(0.05),
-          trigger_value_mask(p.triggerValueMask),
-          trigger_value_pattern(p.triggerValuePattern),
-          semantic_role(p.semanticRole),
           first_clock(Cycles(p.firstClock)),
           last_clock(Cycles(p.lastClock)),
           max_faults(p.maxFaults),
           faults_injected_count(0),
-          rng_seed(p.rngSeed),
-          write_log(p.writeLog),
+          rng_seed(p.rngSeed),    write_log(p.writeLog),
+    trigger_value_mask(p.triggerValueMask),
+    trigger_value_pattern(p.triggerValuePattern),
+    semantic_role(p.semanticRole),
           attackEvent([this] { this->attackCheck(); }, name()),
           periodicCheck([this] { this->checkPermanent(); }, name() + ".periodicCheck"),
           readTraceEvent([this] { this->readTraceCheck(); }, name() + ".readTrace"),
@@ -68,6 +68,13 @@ namespace gem5
             unsigned next_fault_cycle_distance = inter_fault_cycles_dist(rng);
             scheduleAttackEvent(first_clock + Cycles(next_fault_cycle_distance));
             scheduleCheckPermanentFault(first_clock + Cycles(1));
+            // W2.5 L0 lifecycle: print the pinned CHAOS_L0 line at end of
+            // sim via an exit callback (CHAOSProbe/CHAOSMicroSnap
+            // precedent). The readTrace poll event canNOT do this on short
+            // workloads: it is scheduled 100000 cycles out and never fires
+            // once the workload halts (observed on smoke — ReadTraceFinal
+            // only appears on runs long enough for one more poll).
+            registerExitCallback([this]() { this->l0Final(); });
         }
     }
 
@@ -197,9 +204,37 @@ namespace gem5
             else
                 n = (int)cpu->physRegFile().numIntPhysRegs();
             if (n <= 0) return;
-            chosen_phys_idx = (target_phys_idx >= 0)
-                ? target_phys_idx
-                : std::uniform_int_distribution<>(0, n - 1)(rng);
+            // phys random: ACTIVE-ONLY sampling (Phase 5.6 fix). The naive
+            // uniform pick over ALL slots wastes the single fault on a free
+            // slot when the O3 window is sparsely filled (steady-state FS:
+            // FreeListSize 170/200 — the first method2 PRF-arm runs injected
+            // an Inactive slot = effective no-op). Re-sample up to K times
+            // for an allocated (non-free) slot; if all K miss (window
+            // truly empty), reschedule instead of burning the fault.
+            if (target_phys_idx >= 0) {
+                chosen_phys_idx = target_phys_idx;
+            } else {
+                const int K_ACTIVE_RETRY = 32;
+                chosen_phys_idx = -1;
+                for (int t = 0; t < K_ACTIVE_RETRY; t++) {
+                    int cand = std::uniform_int_distribution<>(0, n - 1)(rng);
+                    PhysRegIdPtr cand_reg =
+                        (target_class == gem5::FloatRegClass)
+                            ? cpu->physRegFile().floatPhysRegId(cand)
+                            : (target_class == gem5::VecRegClass)
+                                  ? cpu->physRegFile().vecPhysRegId(cand)
+                                  : cpu->physRegFile().intPhysRegId(cand);
+                    if (!cpu->physFreeList().isFree(target_class, cand_reg)) {
+                        chosen_phys_idx = cand;
+                        break;
+                    }
+                }
+                if (chosen_phys_idx < 0) {
+                    // window empty (all K samples free): honest skip —
+                    // reschedule, do NOT consume the fault
+                    return;  // caller's periodic event reschedules
+                }
+            }
             if (chosen_phys_idx >= n) return;
             if (target_class == gem5::FloatRegClass)
                 phys_reg = cpu->physRegFile().floatPhysRegId(chosen_phys_idx);
@@ -358,26 +393,30 @@ namespace gem5
         } else {
             // Scalar path (int / float / vecelem).
             gem5::RegVal reg_val = cpu->physRegFile().getReg(phys_reg);
-            // F3: data-dependent trigger (method2 under-voltage setup-time
-            // violation). When trigger_value_mask != 0, inject ONLY if the
-            // target's current value matches (val & mask) == pattern. This
-            // models a defect that manifests on a specific bit pattern (e.g.
-            // method2's x10 garbage pointer appeared only under -30mV VDDAVS
-            // on specific __per_cpu_offset values). No match -> skip this
-            // injection attempt entirely (no count, no log).
-            if (trigger_value_mask != 0 &&
-                ((uint64_t)reg_val & trigger_value_mask) != trigger_value_pattern) {
+
+            // §1.3/§2.1B F3 data-dependent trigger (method2 undervoltage):
+            // inject ONLY when (val & triggerValueMask) == triggerValuePattern.
+            // mask=0 (default) = unconditional (original behavior, zero regression).
+            if (trigger_value_mask != 0) {
+                if ((reg_val & trigger_value_mask) != trigger_value_pattern) {
+                    if (write_log) {
+                        *(log_stream->stream())
+                            << "  [F3 trigger miss: val=0x" << std::hex
+                            << reg_val << " & mask=0x" << trigger_value_mask
+                            << " != pattern=0x" << trigger_value_pattern
+                            << std::dec << " — no injection]" << std::endl;
+                    }
+                    return;  // data-dependent condition not met — skip
+                }
                 if (write_log) {
                     *(log_stream->stream())
-                        << "Cycle: " << cpu->curCycle()
-                        << ", PhysReg[" << chosen_phys_idx
-                        << "] F3 trigger MISS: val=0x" << std::hex
-                        << (uint64_t)reg_val << " mask=0x" << trigger_value_mask
-                        << " pattern=0x" << trigger_value_pattern << std::dec
-                        << " — injection skipped.\n";
+                        << "  [F3 trigger HIT: val=0x" << std::hex << reg_val
+                        << " matches (mask=0x" << trigger_value_mask
+                        << ", pattern=0x" << trigger_value_pattern
+                        << std::dec << ")]" << std::endl;
                 }
-                return;  // F3: not triggered, do not inject or count
             }
+
             switch (chosen) {
               case FaultType::StuckAtZero:
                 reg_val &= ~mask;
@@ -423,6 +462,12 @@ namespace gem5
         overwrite_recorded = false;
         overwritten_at_cycle = 0;
         cpu->physRegFile().setReadTraceTarget(target_class, chosen_phys_idx);
+        // W2.5 L0 lifecycle interface (chaos_l0.hh): register the injected
+        // item through the shared registration entry. The read/overwrite
+        // hooks are CONTAINER-owned (PhysRegFile::getReg/setReg count inside
+        // regfile.hh against this key) — this injector mirrors them via
+        // chaosL0Sync at each poll and prints the final line from l0Final.
+        chaosL0Register(l0, (uint64_t)chosen_phys_idx);
         if (!readTraceEvent.scheduled()) {
             schedule(readTraceEvent, cpu->clockEdge(Cycles(100000)));
         }
@@ -449,19 +494,11 @@ namespace gem5
                     : (chosen_arch_idx >= 0
                        ? " (<= ArchReg[" + std::to_string(chosen_arch_idx) + "])"
                        : ""))
-                << ", FaultType: " << faultTypeToString(chosen)
+                << ", semanticRole: " << (semantic_role.empty() ? "-" : semantic_role)
+                    << ", FaultType: " << faultTypeToString(chosen)
                 << ", Mask: " << std::bitset<64>(mask)
                 << ", FreeListSize: " << free_list_size_at_inject
-                << (!semantic_role.empty()
-                    ? ", SemanticRole: " + semantic_role
-                    : "");
-            if (trigger_value_mask != 0) {
-                *(log_stream->stream())
-                    << ", F3trigger: mask=0x" << std::hex
-                    << trigger_value_mask << " pattern=0x"
-                    << trigger_value_pattern << std::dec;
-            }
-            *(log_stream->stream()) << std::endl;
+                << std::endl;
         }
     }
 
@@ -538,6 +575,11 @@ namespace gem5
             overwritten_at_cycle = cpu->curCycle();
             overwrite_recorded = true;
         }
+        // W2.5 L0: mirror the container-owned counters into the L0 state
+        // (poll-granular overwrite stamp — tighter than the exit-callback
+        // sync in l0Final; see 07-l0-lifecycle-interface.md §3.3).
+        chaosL0Sync(l0, cpu->physRegFile().getReadsBeforeOverwrite(),
+                    cpu->physRegFile().isTraceOverwritten(), cpu->curCycle());
         if (write_log) {
             *(log_stream->stream())
                 << "ReadTracePoll: cycle " << cpu->curCycle()
@@ -569,6 +611,28 @@ namespace gem5
             cpu->physRegFile().clearReadTraceTarget();
             traced_phys_idx = -1;
         }
+    }
+
+    void
+    CHAOSPhysReg::l0Final()
+    {
+        // W2.5 L0 lifecycle final line (docs/gem5-fi/ooo/
+        // 07-l0-lifecycle-interface.md), printed exactly once at end of
+        // sim from the exit callback registered in the constructor.
+        // Sync the FRESH container counters — PhysRegFile::getReg/setReg
+        // keep counting past the last poll, and the counters survive
+        // clearReadTraceTarget (only the key is cleared) — so reads/...
+        // are exact up to sim end; only at= stays observation-granular
+        // (poll stamp if a poll saw the flip, else this exit cycle).
+        // No injection ever landed (honest skip / F3 trigger miss all
+        // attempts) -> no line. Crash/abort paths run no exit callbacks,
+        // so Crash runs legitimately have no CHAOS_L0 line.
+        if (!l0.active || !write_log)
+            return;
+        chaosL0Sync(l0, cpu->physRegFile().getReadsBeforeOverwrite(),
+                    cpu->physRegFile().isTraceOverwritten(), cpu->curCycle());
+        *(log_stream->stream()) << chaosL0Line("CHAOSPhysReg", l0)
+                                 << std::endl;
     }
 
 } // namespace gem5

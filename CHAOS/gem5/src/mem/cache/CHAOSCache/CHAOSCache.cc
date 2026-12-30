@@ -3,12 +3,11 @@
 #include <random>
 #include <vector>
 
+#include "cpu/o3/CHAOSPropagation/CHAOSPropagation.hh"  // [LSU][OBS-L3] L3 registration
 #include "debug/CHAOSCache.hh"
 #include "mem/cache/base.hh"
 #include "mem/cache/cache_blk.hh"
-#include "mem/cache/replacement_policies/base.hh"
 #include "mem/cache/tags/base.hh"
-#include "mem/cache/tags/indexing_policies/base.hh"
 
 namespace gem5
 {
@@ -32,14 +31,25 @@ namespace gem5
         target_byte_offset(p.targetByteOffset),
         paired_sector(p.pairedSector),
         target_field(p.targetField),
-        protection_model(stringToProtectionModel(p.protectionModel)),
+        victim_fault(p.victimFault),
+        l1i_semantic_field(p.l1iSemanticField),
+        protection_model(p.protectionModel),
         rng_seed(p.rngSeed),
         max_faults(p.maxFaults),
+        faults_injected_count(0),
         attackEvent([this] { this->injectFault(); }, name()),
         periodicCheck([this] { this->checkPermanent(); }, name() + ".periodicCheck"),
-        faults_injected_count(0),
         stats(nullptr)
     {
+        // v1.2 Phase 14: register the victim hook with BaseCache so
+        // writebackBlk can consult us (victim-path faults).
+        if (victim_fault) {
+            BaseCache::chaosVictimHook = this;
+        }
+        // [LSU][OBS-L3] final funnel row (final counts; runs only on normal
+        // exit — aborts keep the last per-attack injection-time node, which
+        // is exactly why the per-attack rows exist).
+        registerExitCallback([this]() { noteFunnelAtInjection(); });
         if (probability != 0.0) {
             log_stream = simout.create("cache_injections.log", false, true);
             if (!log_stream || !log_stream->stream()) {
@@ -60,16 +70,7 @@ namespace gem5
             rng.seed(rng_seed != 0 ? rng_seed : rd());
             inter_fault_cycles_dist = std::geometric_distribution<unsigned>(probability);
 
-            // §5.8A victim: purely event-driven (BaseCache::writebackBlk
-            // hook) — do NOT schedule attackEvent for this field. The
-            // attackEvent path bumps faults_injected_count per attack
-            // without injecting, which would silently consume the G5
-            // maxFaults budget and starve the writeback hook (found in
-            // the t12 verification round: cnt=3 with zero real
-            // injections).
-            if (target_field != "victim") {
-                scheduleAttack(first_tick + inter_fault_cycles_dist(rng) * tick_to_clock_ratio);
-            }
+            scheduleAttack(first_tick + inter_fault_cycles_dist(rng) * tick_to_clock_ratio);
 
             if ((bit_flip_prob + stuck_at_zero_prob + stuck_at_one_prob) != 1.0){
                 warn("Sum of probabilities is not 1, assuming 0.9 for bitFlipProb, 0.05 for stuckAtZeroProb and 0.05 for stuckAtOneProb.\n");
@@ -82,25 +83,6 @@ namespace gem5
             random_fault_distribution = std::discrete_distribution<int>(weights.begin(), weights.end());
 
             scheduleCheckPermanentFault(first_tick + ticks_permament_fault_check);
-
-            // §5.8B tag false-hit: register self with the target cache's
-            // tag store so BaseTags::findBlock() can consult the alias
-            // diversion (same self-attach pattern as cpu->lsqFwd /
-            // tlb->chaosTLB). The cache Param is guaranteed constructed
-            // first; findBlock only reads chaosCache long after
-            // construction. Only needed for tag/tag_to_legal, but
-            // registering unconditionally is harmless (hot path checks
-            // one bool).
-            if (target_field == "tag" || target_field == "tag_to_legal") {
-                getTags()->setChaosCache(this);
-            }
-            // §5.8A victim: register with the target cache itself so
-            // BaseCache::writebackBlk can corrupt the writeback payload
-            // in flight. The writeback hook is event-driven (no
-            // attackEvent sampling needed for this field).
-            if (target_field == "victim") {
-                targetCache->setChaosCacheVictim(this);
-            }
         }
     }
 
@@ -115,29 +97,7 @@ namespace gem5
       ADD_STAT(numStuckAtOne, statistics::units::Count::get(),
                "Number of stuck-at-1 faults injected"),
       ADD_STAT(numPermanentFaults, statistics::units::Count::get(),
-               "Total number of permanent faults injected"),
-      ADD_STAT(numEccCorrected, statistics::units::Count::get(),
-               "S0-3: 1-bit faults corrected by ECC (ProtectionModel reverted)"),
-      ADD_STAT(numDetectedContained, statistics::units::Count::get(),
-               "S0-3: 2-bit faults detected+contained (poison, SECDED)"),
-      ADD_STAT(numLatent, statistics::units::Count::get(),
-               "S0-3: >=2-bit/3-bit beyond SECDED (latent escape)"),
-      ADD_STAT(numRawEscaped, statistics::units::Count::get(),
-               "S0-3: raw escape (protectionModel=none)"),
-      ADD_STAT(numTagFaults, statistics::units::Count::get(),
-               "§5.8B: tag bit_flip faults (false-hit/aliasing)"),
-      ADD_STAT(numTagToLegalFaults, statistics::units::Count::get(),
-               "§5.8B: tag F5 same-set legal substitutions"),
-      ADD_STAT(numValidFaults, statistics::units::Count::get(),
-               "§5.8B: valid-bit clear faults (refetch)"),
-      ADD_STAT(numDirtyFaults, statistics::units::Count::get(),
-               "§5.8B: dirty-bit flip faults (silent loss / spurious wb)"),
-      ADD_STAT(numReplFaults, statistics::units::Count::get(),
-               "§5.8B: replacement-data poisoning faults"),
-      ADD_STAT(numCohFaults, statistics::units::Count::get(),
-               "§5.8B: coherence permission flip faults"),
-      ADD_STAT(numVictimFaults, statistics::units::Count::get(),
-               "§5.8A: writeback-path payload corruptions (victim field)")
+               "Total number of permanent faults injected")
     {
     }
 
@@ -149,7 +109,7 @@ namespace gem5
         return FaultType::Random;
     }
 
-    const char* 
+    const char*
     CHAOSCache::faultTypeToString(CHAOSCache::FaultType f) {
         switch (f) {
             case FaultType::BitFlip: return "bit_flip";
@@ -160,394 +120,110 @@ namespace gem5
         return "random";
     }
 
-    CHAOSCache::ProtectionModel
-    CHAOSCache::stringToProtectionModel(const std::string &s) {
-        if (s == "sed")                 return ProtectionModel::SED;
-        if (s == "secded")              return ProtectionModel::SECDED;
-        if (s == "secded_poison")       return ProtectionModel::SECDEDPoison;
-        if (s == "parity_interleaved")  return ProtectionModel::ParityInterleaved;
-        return ProtectionModel::None;
+    // §1.2 protection-aware modeling (N1 TRM Table 9-1 PROXY). Map the
+    // protectionModel string to an outcome-ladder enum. "none" (default) =
+    // raw upper bound = leave the corruption (escape), zero regression.
+    CHAOSCache::ProtectionOutcome
+    CHAOSCache::stringToProtectionModelPub(const std::string &s) {
+        if (s == "sed") return ProtectionOutcome::DetectedContained;  // placeholder; real ladder is in applyProtection by popcount
+        if (s == "secded_poison") return ProtectionOutcome::Latent;
+        if (s == "secded") return ProtectionOutcome::DetectedContained;
+        return ProtectionOutcome::Raw;  // "none" / unknown -> raw
     }
 
     const char*
-    CHAOSCache::protectionModelToString(ProtectionModel m) {
-        switch (m) {
-            case ProtectionModel::None:              return "none";
-            case ProtectionModel::SED:               return "sed";
-            case ProtectionModel::SECDED:             return "secded";
-            case ProtectionModel::SECDEDPoison:       return "secded_poison";
-            case ProtectionModel::ParityInterleaved:  return "parity_interleaved";  // G7
+    CHAOSCache::protectionOutcomeToString(CHAOSCache::ProtectionOutcome o) {
+        switch (o) {
+            case ProtectionOutcome::Raw: return "Raw";
+            case ProtectionOutcome::Corrected: return "Corrected";
+            case ProtectionOutcome::DetectedContained: return "DetectedContained";
+            case ProtectionOutcome::Latent: return "Latent";
+            case ProtectionOutcome::SilentEscape: return "SilentEscape";
         }
-        return "none";
+        return "Raw";
     }
 
-    // S0-3 (plan §4.2, §2.3 N1 TRM proxy): apply the ECC model to the just-
-    // corrupted byte and report the outcome. Called AFTER the fault mask was
-    // applied to *byte (data is now dirty). Decides the observable outcome:
-    //   1-bit (popcount==1):
-    //     SED            -> line invalidate+refetch (corrected) -> REVERT *byte
-    //     SECDED         -> corrected -> REVERT *byte
-    //     secded_poison  -> corrected -> REVERT *byte
-    //     parity_interleaved -> parity detects 1-bit -> REVERT (re-fetch)
-    //   2-bit (popcount==2):
-    //     SED            -> >=2-bit silent (cannot detect) -> escape (Latent)
-    //     SECDED         -> detected+contained (poison) -> leave dirty, mark poison
-    //     secded_poison   -> poison+propagate -> leave dirty, mark poison
-    //     parity_interleaved -> same-parity 2-bit silent -> escape (Latent)
-    //   >=3-bit: all models beyond SECDED -> escape (Latent/SDC)
-    //   None: raw escape.
-    // Returns true if the corruption SURVIVED (data left dirty -> may escape
-    // as SDC/Latent); false if corrected/reverted (data restored -> Masked/
-    // Corrected).
-    bool
-    CHAOSCache::applyProtectionModel(uint8_t *byte, uint8_t orig, uint8_t mask,
-                                     int byteOffset, Addr blockAddr)
+    // §1.2 post-injection protection handling. Decides the observable outcome
+    // from popcount(mask) (bits this fault flips) + protectionModel, then acts:
+    //   none           -> Raw (leave = escape). Default, zero regression.
+    //   sed            -> 1-bit: invalidate block (Corrected); >=2: SilentEscape.
+    //   secded_poison  -> 1-bit: undo (Corrected); 2-bit: poison-log + leave
+    //                       (Latent; classic cache has no poison bit, E3);
+    //                       >=3: SilentEscape.
+    //   secded         -> 1-bit: undo (Corrected); 2-bit: invalidate block
+    //                       (DetectedContained); >=3: SilentEscape (false-hit).
+    // `blk` may be null for the paired-sector partner path (no invalidate
+    // there — honest: the partner's containment is logged, not enforced).
+    CHAOSCache::ProtectionOutcome
+    CHAOSCache::applyProtection(CacheBlk *blk, int byteOffset,
+                                uint8_t mask, uint8_t orig_byte,
+                                FaultType ft, bool is_paired)
     {
-        if (protection_model == ProtectionModel::None) {
-            stats->numRawEscaped++;
-            if (write_log) {
-                *(log_stream->stream()) << "  ProtectionModel=none: raw escape "
-                    "(mask=" << std::bitset<8>(mask) << ")\n";
-            }
-            return true;  // data left dirty
-        }
+        // popcount(mask) = bits this injection flips (§1.2 "1-bit/2-bit/≥3-bit").
         int bits = __builtin_popcount(mask);
-        bool survived = false;
-        const char *outcome = "";
-        if (bits == 1) {
-            // All ECC models correct a single-bit flip -> REVERT the byte.
-            *byte = orig;
-            stats->numEccCorrected++;
-            outcome = "EccCorrected";
-            survived = false;
-        } else if (bits == 2) {
-            // SED/parity: cannot detect a same-parity 2-bit -> escape.
-            // SECDED/secded_poison: detect+contain (poison) -> leave dirty.
-            if (protection_model == ProtectionModel::SED ||
-                protection_model == ProtectionModel::ParityInterleaved) {
-                stats->numLatent++;
-                outcome = "Latent";  // >=2-bit silent
-                survived = true;
-            } else {  // SECDED, SECDEDPoison
-                stats->numDetectedContained++;
-                outcome = "Poisoned: DetectedContained";  // contained DUE
-                survived = true;  // dirty but contained (poisoned)
-            }
-        } else {  // >=3 bits: beyond SECDED
-            stats->numLatent++;
-            outcome = "Latent";  // >=3-bit, undetected escape
-            survived = true;
-        }
-        if (write_log) {
-            *(log_stream->stream()) << "  ProtectionModel=" << protectionModelToString(protection_model)
-                << " bits=" << bits << " -> " << outcome
-                << " (mask=" << std::bitset<8>(mask) << ")\n";
-        }
-        return survived;
-    }
 
-    // §5.8B tag false-hit alias selection: pick the WAY of another VALID
-    // block in the SAME set as blk (its data will be served to lookups
-    // that match the victim block). Returns -1 if no other valid block
-    // exists in the set (caller skips honestly — not an error).
-    int
-    CHAOSCache::pickSameSetAliasWay(CacheBlk *blk)
-    {
-        std::vector<int> candidates;
-        BaseTags* tags = getTags();
-        tags->forEachBlk([&](CacheBlk &b) {
-            if (b.isValid() && b.getSet() == blk->getSet()
-                && b.getWay() != blk->getWay()) {
-                candidates.push_back((int)b.getWay());
-            }
-        });
-        if (candidates.empty()) {
-            return -1;
-        }
-        std::uniform_int_distribution<size_t> dist(0, candidates.size() - 1);
-        return candidates[dist(rng)];
-    }
+        ProtectionOutcome outcome = ProtectionOutcome::Raw;
+        uint8_t *data = blk ? blk->data : nullptr;
+        // For the paired path we operate on the partner's data (caller sets blk).
+        (void)is_paired;
 
-    // §5.8B tag false-hit diversion, called from BaseTags::findBlock():
-    // `blk` is the block a lookup just matched. If blk is the registered
-    // VICTIM way of the alias, return the ALIAS way's block from the
-    // same set instead (the lookup gets the WRONG block's data — the
-    // false-hit semantics). Otherwise return nullptr (serve the match
-    // as-is). Hot path when no alias is registered: one predictable
-    // branch on a bool.
-    CacheBlk*
-    CHAOSCache::chaosDivertFindBlock(CacheBlk *blk,
-        const std::vector<ReplaceableEntry*> &entries,
-        const CacheBlk::KeyType &key) const
-    {
-        if (!tag_alias_valid || blk->getSet() != tag_alias_set ||
-            blk->getWay() != victim_way) {
-            return nullptr;
-        }
-        // Only divert while the victim still holds the tag it had at
-        // injection time — if the victim was replaced meanwhile, the
-        // alias no longer models the same fault (skip; the replacement
-        // line is innocent).
-        for (const auto* location : entries) {
-            const CacheBlk* b = static_cast<const CacheBlk*>(location);
-            if (b->getWay() == (int)alias_way && b->isValid()) {
-                return const_cast<CacheBlk*>(b);
-            }
-        }
-        return nullptr;
-    }
-
-    // §5.8B metadata-field injection (plan §5.8B targetField extension):
-    // apply the fault to the target block's METADATA instead of its data
-    // bytes. Fields:
-    //   tag           — XOR the tag with a 1-bit (or bitsToChange-bit) mask
-    //                   -> false-hit / aliasing (block answers the WRONG
-    //                   address; silent SDC or benign depending on use).
-    //   tag_to_legal  — F5: rewrite the tag to another valid same-set
-    //                   block's tag (see pickSameSetLegalTag).
-    //   valid         — clear the valid bit -> the line no longer answers;
-    //                   refetched from below (models tag-SED 1-bit outcome).
-    //   dirty         — flip the dirty bit. On a modified line: the
-    //                   writeback goes out CLEAN -> the store is silently
-    //                   LOST (SDC). On a clean line: marked dirty -> a
-    //                   spurious (stale-data) writeback.
-    //   repl          — poison the block's replacement data via
-    //                   BaseReplacementPolicy::invalidate(), making the RP
-    //                   consider it the next probable victim (premature
-    //                   eviction of live data).
-    //   coh           — flip one coherence permission bit (Writable or
-    //                   Readable). Clearing Readable turns hits into misses
-    //                   (refetch, likely Masked); clearing Writable on a
-    //                   written line forces an upgrade miss (loud); setting
-    //                   bits can trip gem5 coherence asserts — the observed
-    //                   outcome is honestly whatever gem5 does (Crash is a
-    //                   valid DUE-class outcome, but SimulatorError-class
-    //                   panics are NOT — the classifier separates them).
-    // Returns true if a metadata fault was applied (caller skips the
-    // legacy byte path).
-    bool
-    CHAOSCache::injectMetadataFault(CacheBlk *blk, BaseTags *tags,
-                                    Addr blockAddr)
-    {
-        if (target_field == "tag") {
-            // §5.8B tag bit_flip, FALSE-HIT formulation (v2; see header
-            // comment for why the stored tag is NOT rewritten): pick an
-            // alias block (another VALID block in the same set) and
-            // register the false-hit diversion victim->alias. Lookups
-            // that match the victim block are served the ALIAS block's
-            // data (wrong-data false hit); the tag store/eviction state
-            // remain untouched.
-            int alias = pickSameSetAliasWay(blk);
-            if (alias < 0) {
-                if (write_log) {
-                    *(log_stream->stream()) << "Tick: " << curTick()
-                        << ", Field: tag, SKIPPED (no other valid block in "
-                        << "set " << blk->getSet() << " to alias onto)"
-                        << std::endl;
-                }
-                return false;
-            }
-            Addr victimTag = blk->getTag();
-            tag_alias_set = blk->getSet();
-            victim_way = blk->getWay();
-            alias_way = (unsigned)alias;
-            tag_alias_valid = true;
-            stats->numTagFaults++;
-            stats->numFaultsInjected++;
-            ++faults_injected_count;
-            if (write_log) {
-                *(log_stream->stream()) << "Tick: " << curTick()
-                    << ", Cache Block Addr: " << blockAddr
-                    << ", Field: tag (false-hit), VictimTag: 0x" << std::hex
-                    << victimTag << ", VictimWay: " << blk->getWay()
-                    << " -> AliasWay: " << alias
-                    << ", Set: " << blk->getSet() << std::dec << std::endl;
-            }
-            return true;
-        } else if (target_field == "tag_to_legal") {
-            // §5.8B F5 tag substitution, false-hit formulation: same
-            // diversion as `tag`, but the semantic is "the tag was
-            // substituted to another LEGAL tag of the same set" (legal-
-            // domain F5): lookups for the victim's address are answered
-            // by the alias block (a REAL live line of the same set).
-            int alias = pickSameSetAliasWay(blk);
-            if (alias < 0) {
-                if (write_log) {
-                    *(log_stream->stream()) << "Tick: " << curTick()
-                        << ", Field: tag_to_legal, SKIPPED (no other valid "
-                        << "block in set " << blk->getSet() << ")"
-                        << std::endl;
-                }
-                return false;  // no legal candidate — skip (not an error)
-            }
-            Addr victimTag = blk->getTag();
-            tag_alias_set = blk->getSet();
-            victim_way = blk->getWay();
-            alias_way = (unsigned)alias;
-            tag_alias_valid = true;
-            stats->numTagToLegalFaults++;
-            stats->numFaultsInjected++;
-            ++faults_injected_count;
-            if (write_log) {
-                *(log_stream->stream()) << "Tick: " << curTick()
-                    << ", Cache Block Addr: " << blockAddr
-                    << ", Field: tag_to_legal (F5 false-hit), VictimTag: 0x"
-                    << std::hex << victimTag << ", VictimWay: "
-                    << blk->getWay() << " -> AliasWay: " << alias
-                    << ", Set: " << blk->getSet() << std::dec << std::endl;
-            }
-            return true;
-        } else if (target_field == "valid") {
-            // Clear the valid bit. Use the supported CacheBlk::invalidate()
-            // (not the raw TaggedEntry path) so all derived state (prefetch,
-            // task id, locks) is cleared consistently.
-            blk->invalidate();
-            stats->numValidFaults++;
-            stats->numFaultsInjected++;
-            ++faults_injected_count;
-            if (write_log) {
-                *(log_stream->stream()) << "Tick: " << curTick()
-                    << ", Cache Block Addr: " << blockAddr
-                    << ", Field: valid, Action: cleared (line refetched)"
-                    << std::endl;
-            }
-            return true;
-        } else if (target_field == "dirty") {
-            if (blk->isSet(CacheBlk::DirtyBit)) {
-                // Modified line marked clean: its eventual writeback will
-                // go out CLEAN -> the store is silently lost.
-                blk->clearCoherenceBits(CacheBlk::DirtyBit);
+        if (protection_model == "none") {
+            outcome = ProtectionOutcome::Raw;  // leave = escape (default)
+        } else if (protection_model == "sed") {
+            if (bits == 1) {
+                // 1-bit: invalidate block -> re-fetch clean on next access.
+                if (blk) blk->invalidate();
+                outcome = ProtectionOutcome::Corrected;
             } else {
-                // Clean line marked dirty: spurious stale writeback later.
-                blk->setCoherenceBits(CacheBlk::DirtyBit);
+                outcome = ProtectionOutcome::SilentEscape;  // >=2-bit silent
             }
-            stats->numDirtyFaults++;
-            stats->numFaultsInjected++;
-            ++faults_injected_count;
-            if (write_log) {
-                *(log_stream->stream()) << "Tick: " << curTick()
-                    << ", Cache Block Addr: " << blockAddr
-                    << ", Field: dirty, Action: flipped, NowDirty: "
-                    << (blk->isSet(CacheBlk::DirtyBit) ? 1 : 0)
-                    << std::endl;
-            }
-            return true;
-        } else if (target_field == "repl") {
-            // Poison the block's replacement data so the RP sees it as the
-            // next probable victim (premature eviction of live data).
-            // BaseTags keeps the RP protected (BaseSetAssoc/SectorTags),
-            // so we add a supported narrow accessor there (same G3
-            // pattern as Cache::getTags). If the tags type does not
-            // expose one, we skip honestly (no silent no-op).
-            replacement_policy::Base *rp = tags->getReplacementPolicy();
-            if (!rp) {
-                if (write_log) {
-                    *(log_stream->stream()) << "Tick: " << curTick()
-                        << ", Field: repl, SKIPPED (tags type exposes no "
-                        << "replacement policy)" << std::endl;
+        } else if (protection_model == "secded_poison") {
+            if (bits == 1) {
+                // 1-bit: undo the injection (re-apply the mutation = restore).
+                if (data) {
+                    switch (ft) {
+                        case FaultType::BitFlip:  data[byteOffset] ^= mask; break;
+                        case FaultType::StuckAtZero: data[byteOffset] |= mask; break;
+                        case FaultType::StuckAtOne:  data[byteOffset] &= ~mask; break;
+                        default: break;
+                    }
                 }
-                return false;
+                outcome = ProtectionOutcome::Corrected;
+            } else if (bits == 2) {
+                // 2-bit: poison-log + leave (Latent). Classic cache has no
+                // poison bit -> E3 proxy; the corruption propagates if read
+                // (SDC), but we LOG what real-hw SECDED would contain here.
+                outcome = ProtectionOutcome::Latent;
+            } else {
+                outcome = ProtectionOutcome::SilentEscape;  // >=3-bit silent
             }
-            rp->invalidate(blk->replacementData);
-            stats->numReplFaults++;
-            stats->numFaultsInjected++;
-            ++faults_injected_count;
-            if (write_log) {
-                *(log_stream->stream()) << "Tick: " << curTick()
-                    << ", Cache Block Addr: " << blockAddr
-                    << ", Field: repl, Action: replacement-data poisoned "
-                    "(next probable victim)" << std::endl;
-            }
-            return true;
-        } else if (target_field == "coh") {
-            // Flip ONE coherence permission bit. Prefer clearing Readable
-            // (hit->miss->refetch, silent-ish) 50/50 with clearing
-            // Writable (write hit->upgrade miss, louder). Never SET bits
-            // — setting Writable on a shared line trips gem5 coherence
-            // asserts (SimulatorError, not a valid DUE outcome).
-            std::uniform_int_distribution<int> coin(0, 1);
-            unsigned bit = coin(rng) ? CacheBlk::WritableBit
-                                     : CacheBlk::ReadableBit;
-            // Only CLEAR a bit that is actually set (clearing a clear bit
-            // is a no-op, not a fault).
-            if (!blk->isSet(bit)) {
-                bit = (bit == CacheBlk::WritableBit) ? CacheBlk::ReadableBit
-                                                     : CacheBlk::WritableBit;
-            }
-            if (!blk->isSet(bit)) {
-                if (write_log) {
-                    *(log_stream->stream()) << "Tick: " << curTick()
-                        << ", Field: coh, SKIPPED (neither perm bit set)"
-                        << std::endl;
+        } else if (protection_model == "secded") {
+            if (bits == 1) {
+                if (data) {  // undo (Corrected)
+                    switch (ft) {
+                        case FaultType::BitFlip:  data[byteOffset] ^= mask; break;
+                        case FaultType::StuckAtZero: data[byteOffset] |= mask; break;
+                        case FaultType::StuckAtOne:  data[byteOffset] &= ~mask; break;
+                        default: break;
+                    }
                 }
-                return false;
+                outcome = ProtectionOutcome::Corrected;
+            } else if (bits == 2) {
+                if (blk) blk->invalidate();  // DetectedContained (recovery)
+                outcome = ProtectionOutcome::DetectedContained;
+            } else {
+                outcome = ProtectionOutcome::SilentEscape;  // false-hit
             }
-            blk->clearCoherenceBits(bit);
-            stats->numCohFaults++;
-            stats->numFaultsInjected++;
-            ++faults_injected_count;
-            const char *bitName =
-                (bit == CacheBlk::WritableBit) ? "Writable" : "Readable";
-            if (write_log) {
-                *(log_stream->stream()) << "Tick: " << curTick()
-                    << ", Cache Block Addr: " << blockAddr
-                    << ", Field: coh, Action: cleared " << bitName
-                    << " permission" << std::endl;
-            }
-            return true;
+        } else {
+            outcome = ProtectionOutcome::Raw;  // unknown model -> raw
         }
-        return false;  // not a metadata field
-    }
 
-    // §5.8A victim-field injection (plan §5.8B targetField=victim): the
-    // writeback/eviction data path. Called from BaseCache::writebackBlk
-    // after the payload was copied from the intact block. Applies the
-    // fault IN FLIGHT: the cache line stays correct; what reaches the
-    // next level is wrong. Gates: time window [first_tick, last_tick],
-    // maxFaults, RNG per-writeback probability draw.
-    void
-    CHAOSCache::chaosCorruptWriteback(PacketPtr pkt, CacheBlk *blk)
-    {
-        if (target_field != "victim") {
-            return;  // hook only serves the victim field
-        }
-        // Time window gate (same 0=unlimited convention as attackEvent).
-        Tick now = curTick();
-        if (now < first_tick) return;
-        if (last_tick != 0 && now > last_tick) return;
-        // G5 single/multi-fault cap.
-        if (max_faults != 0 && faults_injected_count >= max_faults) return;
-        // Probability draw: one Bernoulli trial per writeback.
-        std::uniform_real_distribution<double> uni(0.0, 1.0);
-        if (uni(rng) >= probability) return;
-
-        // Corrupt ONE byte of the writeback payload with a 1-bit (or
-        // bits_to_change-bit) mask. The payload offset within the packet
-        // is the block offset of the writeback (writebacks are
-        // line-sized; offset 0..blkSize-1).
-        const unsigned size = pkt->getSize();
-        if (size == 0) return;
-        uint8_t *payload = pkt->getPtr<uint8_t>();
-        std::uniform_int_distribution<unsigned> offDist(0, size - 1);
-        unsigned offset = offDist(rng);
-        uint8_t mask = (fault_mask != 0) ? fault_mask
-            : generateRandomMask(rng, bits_to_change > 0 ? bits_to_change : 1, 8);
-        if (mask == 0) return;
-        uint8_t oldByte = payload[offset];
-        payload[offset] ^= mask;
-
-        stats->numVictimFaults++;
-        stats->numFaultsInjected++;
-        ++faults_injected_count;
         if (write_log) {
-            *(log_stream->stream()) << "Tick: " << now
-                << ", Cache Block Addr: " << pkt->getAddr()
-                << ", Field: victim (writeback-path), Byte Offset: "
-                << offset << ", OldByte: 0x" << std::hex
-                << (unsigned)oldByte << ", NewByte: 0x"
-                << (unsigned)payload[offset] << ", Mask: " << std::bitset<8>(mask)
-                << std::dec << std::endl;
+            *(log_stream->stream()) << "    protection: model=" << protection_model
+                << " bits=" << bits << " -> " << protectionOutcomeToString(outcome)
+                << std::endl;
         }
+        return outcome;
     }
 
     void
@@ -578,31 +254,67 @@ namespace gem5
 
     uint8_t 
     CHAOSCache::generateRandomMask(std::mt19937 &rng, int bits_to_change, unsigned size) {
-        uint8_t mask = 0;
-        std::uniform_int_distribution<int> bit_dist(0, size - 1);
-        for (int i = 0; i < bits_to_change; i++) {
-            mask |= (1ULL << bit_dist(rng));
+        // v1.1 Phase 8.3 (design doc §1.2 multi-bit ECC ladder): when
+        // faultMask==0 (caller wants a generated mask), bits_to_change bits
+        // are now ADJACENT (a contiguous n-bit burst starting at a random
+        // position), not independent random positions. Independent random
+        // picks made popcount(mask)==bits_to_change improbable (overlapping
+        // picks collapse the burst), so applyProtection()'s 2-bit (poison/
+        // Latent) and >=3-bit (SilentEscape) branches never fired
+        // deterministically — the L1D secded_poison formal only exercised
+        // 1-bit Corrected. A contiguous burst matches the physical MBU
+        // model (adjacent-cell upset, e.g. a single particle strike) and
+        // popcount == bits_to_change exactly.
+        if (bits_to_change <= 0) return 0;
+        if ((unsigned)bits_to_change >= size) return (uint8_t)((1ULL << size) - 1);
+        std::uniform_int_distribution<int> start_dist(0, size - bits_to_change);
+        int start = start_dist(rng);
+        return (uint8_t)(((1ULL << bits_to_change) - 1) << start);
+    }
+
+    void
+    CHAOSCache::noteFunnelAtInjection()
+    {
+        // [LSU][OBS-L3] funnel row with the counts as of NOW (legacy attack
+        // funnel: attempted = attack-event firings, eligible = firings that
+        // found >=1 valid block, injected = faults_injected_count). stdout
+        // stays untouched (W2.1 discipline) — the FUNNEL line goes to the
+        // injection log only; the abort-survivable copy is the prop-trace
+        // node (per-node gzflush).
+        if (CHAOSPropagation::instance())
+            CHAOSPropagation::instance()->noteFunnel(
+                "CHAOSCache", attack_attempts, attack_eligible,
+                faults_injected_count);
+        if (write_log && log_stream && log_stream->stream()) {
+            *(log_stream->stream()) << "FUNNEL: attempted=" << attack_attempts
+                << " eligible=" << attack_eligible
+                << " injected=" << faults_injected_count << std::endl;
         }
-        return mask;
     }
 
     void
     CHAOSCache::injectFault()
-    {   
+    {
+        // [LSU][OBS-L3] legacy attack funnel: this firing attempted an
+        // injection (attempted); eligible is counted below when a valid
+        // block was found.
+        ++attack_attempts;
         BaseTags* tags = getTags();
         unsigned blockSize = targetCache->getBlockSize();
-        
+
         std::vector<CacheBlk*> validBlocks;
-        
+
         tags->forEachBlk([&validBlocks](CacheBlk &blk) {
             if (blk.isValid()) {
                 validBlocks.push_back(&blk);
             }
         });
-        
+
         if (validBlocks.empty()) {
             warn("No valid block found\n");
         } else{
+            // [LSU][OBS-L3] this firing found >=1 valid block (eligible).
+            ++attack_eligible;
             // Directed target (report §六.3 'fixed-to'): if target_block_addr
             // is set, find the VALID block whose regenerated address matches
             // the block-aligned target. If not resident at injection time,
@@ -677,21 +389,6 @@ namespace gem5
                 chosen_fault_type_enum = static_cast<FaultType>(faultIdx);
             }
 
-            // §5.8B metadata-field injection (tag/tag_to_legal/valid/
-            // dirty/repl/coh): apply the fault to the block's METADATA
-            // and skip the legacy byte path entirely. A metadata fault is
-            // one fault (not corruption_size bytes).
-            // §5.8A victim: event-driven via BaseCache::writebackBlk —
-            // the attackEvent does NOT inject; it only reschedules (the
-            // hook decides per writeback).
-            if (target_field == "tag" || target_field == "tag_to_legal" ||
-                target_field == "valid" || target_field == "dirty" ||
-                target_field == "repl" || target_field == "coh") {
-                injectMetadataFault(targetBlk, tags, blockAddr);
-            } else if (target_field == "victim") {
-                // no data-array action; the writeback hook injects
-            } else
-
             for (int i = 0; i < corruption_size; i++) {
                 unsigned char mask = (fault_mask != 0) ? fault_mask : generateRandomMask(rng, bits_to_change, 8);
                 int byteOffset;
@@ -707,43 +404,142 @@ namespace gem5
                     continue;
                 }
 
-                // §5.8C L1I semantic-field remap: when targetField is an
-                // A64 encoding field, move the selected bit(s) into the
-                // field's position within the 32-bit instruction word.
-                // The cache stores little-endian bytes; the instruction
-                // word is data[off..off+3]. Field positions (in-word):
-                //   rd=[4:0], rn=[9:5], rm=[20:16], opcode=[28:23]
-                if (target_field != "data") {
-                    byteOffset &= ~3;  // 4B-align to the instruction word
-                    int fsh, fw;
-                    if      (target_field == "rd")     { fsh = 0;  fw = 5; }
-                    else if (target_field == "rn")     { fsh = 5;  fw = 5; }
-                    else if (target_field == "rm")     { fsh = 16; fw = 5; }
-                    else /* opcode */                  { fsh = 23; fw = 6; }
-                    unsigned long long inword = 0;
-                    for (int k = 0; k < fw; ++k)
-                        if (mask & (1u << k)) inword |= (1ULL << (fsh + k));
-                    unsigned char fm[4] = {0,0,0,0};
-                    fm[0] = inword & 0xff; fm[1] = (inword>>8)&0xff;
-                    fm[2] = (inword>>16)&0xff; fm[3] = (inword>>24)&0xff;
-                    for (int b = 0; b < 4; ++b)
-                        if (fm[b]) data[byteOffset + b] ^= fm[b];
+                // §2.7/§2.11 field-level fault: when target_field != "data",
+                // corrupt the CacheBlk field (valid/dirty/coh) instead of the
+                // data byte. tag(F5) + repl deferred.
+                // v1.2 Phase 14 (plan 14 item 1): L2 tag F5 — replace the
+                // block's tag with ANOTHER VALID BLOCK's tag from the same
+                // cache (a legal, aligned, in-cache alias — modeling a tag
+                // SRAM soft error that hits a legal value, NOT a random bit
+                // flip). The block now aliases: a lookup for the OTHER
+                // address hits THIS block's data -> silent wrong-data
+                // (method2-style).
+                if (target_field == "tag") {
+                    if (validBlocks.size() < 2) {
+                        if (write_log) {
+                            *(log_stream->stream()) << "Tick: " << curTick()
+                                << ", Cache Block Addr: " << blockAddr
+                                << ", Field: tag — NO partner block (need >=2 valid)"
+                                << std::endl;
+                        }
+                        faults_injected_count++;
+                        continue;
+                    }
+                    // pick a partner != targetBlk
+                    CacheBlk *partner = nullptr;
+                    for (auto *b : validBlocks) {
+                        if (b != targetBlk) { partner = b; break; }
+                    }
+                    if (!partner) continue;
+                    auto old_tag = targetBlk->getTag();
+                    // re-tag via invalidate + insert (TaggedEntry::insert
+                    // asserts !isValid() — setValid on a valid block aborts;
+                    // found on the real machine as a gem5 assertion failure
+                    // at the injection tick). The block now answers to the
+                    // partner's address.
+                    bool was_secure = targetBlk->isSecure();
+                    targetBlk->invalidate();
+                    targetBlk->insert({partner->getTag(), was_secure});
                     stats->numFaultsInjected++;
-                    ++faults_injected_count;
+                    faults_injected_count++;
+                    // [LSU][OBS-L3] tag fault: inj node only (alias target
+                    // unknowable from the CPU side — chain honestly stops).
+                    if (CHAOSPropagation::instance())
+                        CHAOSPropagation::instance()->registerCacheFault(
+                            blockAddr, -2, blockSize, "tag");
                     if (write_log) {
-                        *(log_stream->stream())
-                            << "Tick: " << curTick()
+                        *(log_stream->stream()) << "Tick: " << curTick()
                             << ", Cache Block Addr: " << blockAddr
-                            << ", Field: " << target_field
-                            << ", InwordMask: 0x" << std::hex << inword
+                            << ", Field: tag (F5 alias), old_tag=0x" << std::hex
+                            << old_tag << " -> new_tag=0x" << partner->getTag()
                             << std::dec << std::endl;
                     }
-                    continue;  // field path done; skip the legacy byte path
+                    continue;
+                }
+                if (target_field == "valid") {
+                    targetBlk->invalidate();
+                    stats->numFaultsInjected++;
+                    // [LSU][OBS-L3] metadata fault: inj node only.
+                    if (CHAOSPropagation::instance())
+                        CHAOSPropagation::instance()->registerCacheFault(
+                            blockAddr, -2, blockSize, "valid");
+                    if (write_log) {
+                        *(log_stream->stream()) << "Tick: " << curTick()
+                            << ", Cache Block Addr: " << blockAddr
+                            << ", Field: valid (invalidate)" << std::endl;
+                    }
+                    faults_injected_count++;
+                    continue;  // skip byte mutation
+                } else if (target_field == "data_shift") {
+                    // LSU W6 C09: way-select MUX / alignment corruption —
+                    // rotate the block's data by 1 byte (misaligned readout
+                    // from the wrong way/offset in the data array).
+                    int blkSize = targetCache->getBlockSize();
+                    uint8_t *data = targetBlk->data;
+                    if (data && blkSize > 1) {
+                        uint8_t tmp = data[0];
+                        for (int i = 0; i < blkSize - 1; ++i)
+                            data[i] = data[i + 1];
+                        data[blkSize - 1] = tmp;
+                    }
+                    stats->numFaultsInjected++;
+                    faults_injected_count++;
+                    // [LSU][OBS-L3] whole-block fault: every byte corrupt —
+                    // register the full block range (delivery tracking ON).
+                    if (CHAOSPropagation::instance())
+                        CHAOSPropagation::instance()->registerCacheFault(
+                            blockAddr, -1, blockSize, "data_shift");
+                    if (write_log) {
+                        *(log_stream->stream()) << "Tick: " << curTick()
+                            << ", Cache Block Addr: " << blockAddr
+                            << ", Field: data_shift (C09 rotate by 1 byte)"
+                            << std::endl;
+                    }
+                    continue;
+                } else if (target_field == "dirty" || target_field == "coh") {
+                    // Force-set a coherence bit (dirty is a coherence bit in
+                    // gem5). honest: a true toggle needs a getter (none public);
+                    // set-the-bit is a valid fault (e.g. spurious dirty ->
+                    // spurious writeback). Use the public setCoherenceBits.
+                    unsigned bit = (target_field == "dirty") ? 0x4 : 0x1;
+                    targetBlk->setCoherenceBits(bit);
+                    stats->numFaultsInjected++;
+                    // [LSU][OBS-L3] metadata fault: inj node only.
+                    if (CHAOSPropagation::instance())
+                        CHAOSPropagation::instance()->registerCacheFault(
+                            blockAddr, -2, blockSize, target_field.c_str());
+                    if (write_log) {
+                        *(log_stream->stream()) << "Tick: " << curTick()
+                            << ", Cache Block Addr: " << blockAddr
+                            << ", Field: " << target_field << " (toggle bit "
+                            << bit << ")" << std::endl;
+                    }
+                    faults_injected_count++;
+                    continue;
                 }
 
-                // S0-3: save the pre-corruption byte so applyProtectionModel
-                // can REVERT it when ECC corrects (1-bit).
-                uint8_t origByte = data[byteOffset];
+                // §2.11 L1I semantic-field stratification
+                if (!l1i_semantic_field.empty() && l1i_semantic_field != "none") {
+                    int lo=-1, hi=-1;
+                    if (l1i_semantic_field == "opcode") { lo=25; hi=31; }
+                    else if (l1i_semantic_field == "rn") { lo=5; hi=9; }
+                    else if (l1i_semantic_field == "rm") { lo=16; hi=20; }
+                    else if (l1i_semantic_field == "rd") { lo=0; hi=4; }
+                    else if (l1i_semantic_field == "imm12") { lo=10; hi=21; }
+                    else if (l1i_semantic_field == "cond") { lo=0; hi=3; }
+                    if (lo >= 0) {
+                        int bit = lo + (int)(rng() % (unsigned)(hi - lo + 1));
+                        byteOffset = (bit / 8);
+                        mask = (1 << (bit % 8));
+                        if (write_log) {
+                            *(log_stream->stream()) << "    §2.11 l1i_field=" << l1i_semantic_field
+                                << " bit=" << bit << " byteOffset=" << byteOffset
+                                << " mask=0x" << std::hex << (int)mask << std::dec << std::endl;
+                        }
+                    }
+                }
+
+                uint8_t orig_byte = data[byteOffset];  // §1.2: for undo (Corrected)
 
                 switch (chosen_fault_type_enum) {
                     case FaultType::StuckAtZero:
@@ -766,15 +562,16 @@ namespace gem5
                         break;
                 }
 
-                // S0-3: apply the ECC model AFTER the mask. This may REVERT
-                // the byte (ECC corrected) or leave it dirty (escape). The
-                // PA marker (EccCorrected/Poisoned:DetectedContained/Latent)
-                // is written to the log for classify_run_pa nine-class split.
-                applyProtectionModel(&data[byteOffset], origByte, mask,
-                                     byteOffset, blockAddr);
-
                 // uint8_t newValue = data[byteOffset];
                 stats->numFaultsInjected++;
+
+                // [LSU][OBS-L3] data fault on one byte: register the faulted
+                // byte with the propagation tracer (inj node + faulted-byte
+                // registry — delivery tracking ON; a later load/store whose
+                // range covers this byte gets mem_req/resp nodes).
+                if (CHAOSPropagation::instance())
+                    CHAOSPropagation::instance()->registerCacheFault(
+                        blockAddr, byteOffset, blockSize, "data");
 
                 if (write_log){
                     *(log_stream->stream())  << "Tick: " << curTick()
@@ -785,9 +582,17 @@ namespace gem5
                         << std::endl;
                 }
 
+                // §1.2 post-injection protection handling (N1 TRM Table 9-1
+                // PROXY). Acts on the faulted block; may undo the mutation
+                // (Corrected) or invalidate the block (DetectedContained).
+                // Default protection_model="none" = Raw (no-op, zero regression).
+                applyProtection(targetBlk, byteOffset, mask, orig_byte,
+                                 chosen_fault_type_enum, /*is_paired=*/false);
+
                 // §7.7 paired-sector: apply the SAME fault to the 128B-aligned
                 // partner block's same byte offset (128B fault-domain proxy).
                 if (paired_sector && partnerBlk) {
+                    uint8_t orig_partner = partnerData[byteOffset];  // §1.2 undo
                     switch (chosen_fault_type_enum) {
                         case FaultType::StuckAtZero:
                             partnerData[byteOffset] &= ~mask;
@@ -803,6 +608,10 @@ namespace gem5
                         default: break;
                     }
                     stats->numFaultsInjected++;  // count the paired fault too
+                    // [LSU][OBS-L3] paired-sector partner byte (own chain).
+                    if (CHAOSPropagation::instance())
+                        CHAOSPropagation::instance()->registerCacheFault(
+                            partnerAddr, byteOffset, blockSize, "data_paired");
                     if (write_log) {
                         *(log_stream->stream()) << "Tick: " << curTick()
                             << ", PAIRED Cache Block Addr: " << partnerAddr
@@ -813,8 +622,15 @@ namespace gem5
                             << (blockAddr & ~((Addr)2*blockSize - 1))
                             << std::dec << std::endl;
                     }
+                    // §1.2 protection handling on the paired partner too.
+                    applyProtection(partnerBlk, byteOffset, mask, orig_partner,
+                                     chosen_fault_type_enum, /*is_paired=*/true);
                 }
             }
+
+            // [LSU][OBS-L3] one funnel row per attack that ran (log line is
+            // best-effort — lost on abort; the prop-trace node is durable).
+            noteFunnelAtInjection();
 
             // targetBlk->setCoherenceBits(CacheBlk::DirtyBit);
         }
@@ -880,4 +696,44 @@ namespace gem5
             }
         }
     }
+    // v1.2 Phase 14 (plan item 2): victim/writeback-path fault. Called by
+    // BaseCache::writebackBlk after setDataFromBlock — the corruption lives
+    // only in the in-flight writeback payload (the cache array stays
+    // clean, so a re-read of the block gets the GOOD data: the fault
+    // surfaces only if the next level's copy is later read back).
+    bool
+    CHAOSCache::maybeCorruptVictim(PacketPtr pkt)
+    {
+        if (!victim_fault) return false;
+        if (max_faults != 0 && faults_injected_count >= max_faults) return false;
+        if (!pkt || !pkt->hasData()) return false;
+        uint8_t *data = pkt->getPtr<uint8_t>();
+        unsigned sz = pkt->getSize();
+        if (sz == 0) return false;
+        // adjacent multi-bit mask (the Phase 8.3 generator) on a random byte
+        std::uniform_int_distribution<int> byteDist(0, sz - 1);
+        int off = byteDist(rng);
+        uint8_t mask = generateRandomMask(rng, bits_to_change, 8);
+        if (mask == 0) mask = 0x80;
+        data[off] ^= mask;
+        faults_injected_count++;
+        // [LSU][OBS-L3] victim-path fault: inj node only — the corruption
+        // lives in the in-flight writeback payload (block_addr recorded for
+        // the chain bookkeeping; no delivery tracking, the chain honestly
+        // stops at inj). Attempted/eligible are not attack-event counters
+        // on this path — the funnel row uses the real legacy counters.
+        if (CHAOSPropagation::instance())
+            CHAOSPropagation::instance()->registerCacheFault(
+                pkt->getAddr(), -2, 0, "victim");
+        if (write_log) {
+            *(log_stream->stream()) << "Tick: " << curTick()
+                << ", Site: writebackBlk (victim path), pkt_addr=0x" << std::hex
+                << pkt->getAddr() << std::dec << ", byte_off=" << off
+                << ", Mask: " << std::bitset<8>(mask)
+                << ", faults_injected: " << faults_injected_count
+                << std::endl;
+        }
+        return true;
+    }
+
 } // namespace gem5

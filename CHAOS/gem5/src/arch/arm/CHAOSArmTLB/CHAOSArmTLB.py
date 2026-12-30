@@ -17,47 +17,46 @@ class CHAOSArmTLB(SimObject):
     cxx_header = "arch/arm/CHAOSArmTLB/CHAOSArmTLB.hh"
 
     tlb = Param.ArmTLB(NULL, "Target ArmTLB to inject into (the I or D TLB)")
+    # [R4-5.9] T08 walk/fill pairing: the ArmTableWalker to attach to (only
+    # needed by faultType=walk_pairing; nullptr for the T01-T04/T10 lookup
+    # modes). The ctor self-attaches (walker->setChaosTLB(this)).
+    walker = Param.ArmTableWalker(NULL,
+        "Target ArmTableWalker for faultType=walk_pairing (T08); NULL for "
+        "the TLB-lookup modes")
     probability = Param.Float(0.0,
         "Per-lookup probability of corrupting a TLB hit's pfn (0..1).")
     firstClock = Param.UInt64(0, "First clock cycle eligible for injection")
     lastClock = Param.UInt64(0, "Last cycle (0 = unrestricted)")
+    # pfn_to_mapped_page (F5, Phase 4.4, FS-only): instead of an XOR into
+    # (likely unmapped) space, substitute the hit entry's pfn with the pfn
+    # of ANOTHER MAPPED entry in the same TLB (legal-domain substitution ->
+    # silent wrong-page access, the method2 silent-SDC pathway). The other
+    # four modes are bit-level on the hit entry's pfn.
     faultType = Param.String("bit_flip",
-        "bit_flip | stuck_at_zero | stuck_at_one | random")
+        "bit_flip | stuck_at_zero | stuck_at_one | random | "
+        "pfn_to_mapped_page | walk_pairing (T08-a FS walk/fill lost — "
+        "requires walker= and lsuTier=")
     faultMask = Param.UInt64(0,
         "64-bit mask applied to the pfn (bit positions to flip/force). 0 = "
         "random (bitsToChange bits).")
     bitsToChange = Param.Int(1, "Bits to change when faultMask=0")
-    # §5.7B: field-level injection (targetField) + F5 pfn offset.
-    targetField = Param.String("pfn",
-        "TLB entry field to corrupt: pfn (page frame, default) | ap (access "
-        "permissions) | xn (execute-never) | attridx (memory attributes via "
-        "innerAttrs) | ng (nG via ignoreAsn) | asid (ASN). Field-level "
-        "quantification of the TLB protection boundary.")
-    pfnOffset = Param.UInt64(0,
-        "F5 directed pfn offset: when nonzero, pfn += pfnOffset (a "
-        "legal-domain substitute to ANOTHER page frame — proxy for "
-        "'another live page'; hit mapped -> SDC, unmapped -> DUE). "
-        "0 = legacy random-bit flip on pfn.")
-    pfnSelectMode = Param.String("bit_flip",
-        "pfn fault-selection mode (§5.7B): bit_flip = legacy random mask; "
-        "mapped_page = pfn_to_mapped_page — substitute the hit entry's pfn "
-        "with the pfn of ANOTHER valid entry in the same TLB (a live "
-        "mapped page; the most dangerous silent-SDC path: no DUE guard can "
-        "fire). Takes precedence over pfnOffset.")
     maxFaults = Param.UInt64(0, "Max faults to inject; 0 = unlimited. Use 1.")
     rngSeed = Param.UInt64(0, "RNG seed (0 = random_device)")
-    # §2.3 N1 TRM proxy: L1 TLB has NO parity; L2 TLB has interleaved parity
-    # (1-bit -> entry invalidated + rewalk; same-parity >=2-bit -> silent
-    # escape). Modeled POST-injection: a 1-bit pfn fault under
-    # parity_interleaved is DETECTED -> the entry is invalidated (the next
-    # access rewalks — a benign refetch, behavior visible in refills),
-    # NOT an SDC. >=2-bit (even parity delta) escapes silently.
     protectionModel = Param.String("none",
-        "TLB protection model (§2.3): none = raw (L1, no parity — every "
-        "fault escapes); parity_interleaved = L2-style parity: 1-bit "
-        "pfn faults are detected, the entry is invalidated (refetch), "
-        ">=2-bit same-parity faults escape silently.")
-    logName = Param.String("armtlb_injections.log",
-        "Injection log file name (distinguishes dTLB vs iTLB instances "
-        "writing into the same outdir).")
+        "§1.2 protection-aware modeling layer (N1 TRM Table 9-1 PROXY). "
+        "L1 iTLB/dTLB = 'none' (TRM flop, no protection = raw escape, "
+        "default, zero regression); L2 TLB / walk cache = 'parity_interleaved' "
+        "(1-bit even/odd-independent: detect -> entry restored (undo, "
+        "Corrected/DetectedContained-equivalent; real HW invalidates+re-walks, "
+        "this restores the pfn before MMU use to model the same observable "
+        "outcome re-entrancy-safely, E3); same-parity 2-bit / >=3-bit -> "
+        "SilentEscape. Keyed on popcount(mask) (64-bit pfn). Does NOT "
+        "convert to product FIT.")
     writeLog = Param.Bool(True, "Write a fault_injections.log file")
+    # LSU W7 (05 r2-r8): event-normalized trigger tier; "off" = legacy.
+    # HONEST: this injector is FS-ONLY (SE goes through translateSe and
+    # never calls TLB::lookup — W1 ③ finding). Testing requires FS
+    # infrastructure (kernel + disk images) not present in this checkout.
+    lsuTier = Param.String("off", "off | F0 | F1 | F2 | F3 | F4 | F5 | F6")
+    lsuWarmupEvents = Param.UInt64(0, "eligible events skipped before arming")
+    lsuSpanEvents = Param.UInt64(1000, "F0 uniform window size")

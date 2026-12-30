@@ -1,0 +1,14 @@
+# unit|unit_name|source|config|trace|structure|trace_fields
+BPU|分支预测单元 (BPU)|src/cpu/o3/CHAOSBPU/CHAOSBPUFI.cc|SimObject CHAOSBPUFI(model,mutationEnabled,targetOrdinal,targetBranchPC,...)|events.jsonl|TournamentBP/BTB/RAS/local history|applied,eligible,pc,seq,tick,predictor
+Cache|缓存子系统 (Cache)|src/mem/cache/cache_fi.cc|env CACHEFI_MODE/MODEL/TARGET_PC/ORDINAL/OUT|events.jsonl|L1I/L1D/L2 classic cache|Event,ModelID,Tick,PA,pc,set,way,applied,consumed
+Dispatch|分派单元 (Dispatch)|src/cpu/o3/disp_fi.cc|env DISP_ROLE/MODEL/ORDINAL/PC1/TRACE|events.csv|IQ/LQ admission and routing|EventType,Tick,Seq,PC,Applied,IQ0Free,IQ1Free,LqIdx,Value
+FPU|浮点/SIMD 单元 (FPU)|src/cpu/o3/FPUInjector.cc|env FI_ENABLE/COUNT_ONLY/MODEL/PC/ORDINAL/LANE/TRACE|events.jsonl|fplib FP32/FP64 / Neon64 SIMD|event,tick,seq,pc,fault_id,normal,faulty,lane
+IDU|指令译码单元 (IDU)|src/cpu/o3/CHAOSIDU/CHAOSIDUFI.cc|SimObject CHAOSIDUFI(model,mutationEnabled,targetOrdinal,targetPC,traceFile)|events.jsonl|decode stage private parser|type,event_id,parent_event_id,tick,pc,seq,raw_word,eligible_ordinal,dst0_value,src*_value
+IEX|整数执行单元 (IEX)|src/cpu/o3/iex_fault.cc|env IEX_FAULT_ENABLED/IEX_MODEL/IEX_TARGET_PC/IEX_SELECT_ORDINAL/IEX_TRACE_FILE|events.jsonl|integer ALU execute|event,event_id,parent_event_ids,tick,seq,pc,normal,faulty,dests
+IFU|取指单元 (IFU)|src/cpu/o3/ifu_fault.cc|env IFU_FAULT_ENABLED/IFU_MODEL/IFU_TARGET_PC/IFU_SELECT_ORDINAL/IFU_TRACE_FILE|events.jsonl|fetch/decode word selection|event,event_id,tick,seq,pc,faultid
+ISU|发射/调度单元 (ISU)|src/cpu/o3/CHAOSIQ/CHAOSIQ.cc|SimObject CHAOSIQ(mode,targetPc,modelId,probability,maxFaults,faultEnabled)|isu_trace.jsonl|IQ ready/wakeup/select/FU route|event_id,event_type,tick,pc,dyn_inst_seq,fault_id
+RF_WB|寄存器堆/写回 (RF_WB)|src/cpu/o3/rfwb.cc|env RFWB_MODE/MODEL/ORDINAL/MARKER_PC/PRODUCER_PC/TRACE|events.csv|PRF read/writeback|tick,model,mode,event,seq,pc,phys_idx,value,extra
+RNU|重命名单元 (RNU)|src/cpu/o3/rnu_fi.cc|env RNU_ROLE/MODEL/ORDINAL/PC/TRACE|events.csv|rename map/free list|EventID,ParentEventID,EventType,Tick,Pc,Seq,Phys,Value
+ROB|重排序缓冲 (ROB)|src/cpu/o3/CHAOSROBFault/CHAOSROBFault.cc|SimObject CHAOSROBFault(model,countOnly,eventsToSkip,targetPc)|rob_fault_events.csv|commit/ROB head/rename publish|event_id,parent_event_id,event_type,tick,seq,pc,detail
+lsu|加载存储单元 (lsu)|src/cpu/o3/CHAOSLSQFwd/CHAOSLSQFwd.cc|SimObject CHAOSLSQFwd/CHAOSAddrPath/CHAOSL1DForward/CHAOSLQ04/CHAOSMD04|lsq_fwd_injections.log|SQ forward/AGU/LQ/alias|Cycle,Site,FaultType,Vaddr,ByteOffset,Mask
+mmu-final|MMU/地址翻译 (mmu-final)|src/cpu/o3/MMUPropagation/MMUPropagation.cc|SimObject MMUPropagation(mmuTrace,mmuFaultEnable,mmuFaultModel,mmuEligibleEventIndex,mmuTargetVa,mmuM08PaXorMask)|prop_evt.txt.gz|TLB/PTW/translation result|PROP-EVT kind,event_id,parent_event_id,tick,va,pa,fault_id,result_corrupted,result_consumed,outcome

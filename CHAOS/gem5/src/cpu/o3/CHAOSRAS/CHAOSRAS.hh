@@ -2,71 +2,57 @@
 #define __CPU_O3_CHAOS_RAS_HH__
 
 #include <random>
-#include <memory>
 #include <string>
 
-#include "base/output.hh"
-#include "base/statistics.hh"
-#include "base/types.hh"
-#include "cpu/o3/dyn_inst_ptr.hh"  // DynInstPtr
 #include "params/CHAOSRAS.hh"
 #include "sim/sim_object.hh"
-#include "sim/eventq.hh"
+#include "base/output.hh"
+#include "base/types.hh"
+#include "cpu/base.hh"
+#include "cpu/o3/dyn_inst_ptr.hh"
+
+namespace gem5 { namespace o3 { class CPU; } }
+namespace gem5 { namespace o3 { class DynInst; } }
 
 namespace gem5
 {
 
-namespace o3 { class CPU; }
-
-// CHAOSRAS — RAS-mechanism-escape injector (plan §5.11/S5-2, P1).
-//
-// Models the escape mechanism where a faulting instruction's exception is
-// silently committed: the ERR* record that should log the error to the RAS
-// subsystem is SUPPRESSED — a hardware-reportable DUE becomes an
-// unreported SDC (the meta-analysis arm of §8.1 escape decomposition).
-//
-// Distinct from CHAOSROB::exc_suppress (ROB-entry fault-bit model):
-// CHAOSRAS drives from the commit-path perspective and logs every
-// suppression as a "RAS record miss" — the observable used by the escape
-// analysis is that the SDC event leaves NO RAS record behind.
-//
-// O3-only: dynamic_cast to O3CPU to reach cpu->robAccess(). Self-driven
-// attackEvent (same pattern as CHAOSROB/CHAOSPhysReg).
 class CHAOSRAS : public SimObject
 {
   public:
     CHAOSRAS(const CHAOSRASParams &p);
     ~CHAOSRAS();
 
-    void startup() override;
+    void startup() override;  // self-attach to CPU.commit.chaosRAS
+
+    // Called from Commit::commitHead AFTER `Fault inst_fault = head_inst->
+    // getFault()` (commit.cc:1161). exc_suppress: if the head has a fault and
+    // the RNG fires, CLEAR it (NoFault) -> the DUE/SError is silently
+    // swallowed at commit (no trap). Returns true if an injection happened.
+    bool maybeCorrupt(ThreadID tid, o3::DynInst *head_inst);
 
   private:
-    o3::CPU *cpu;
-    float probability;
-    Cycles first_clock, last_clock;
-    uint64_t max_faults, faults_injected_count;
+    BaseCPU *cpu;
+    double probability;
+    uint64_t first_clock, last_clock;
+    uint64_t max_faults;
+    uint64_t faults_injected_count = 0;
     uint64_t rng_seed;
     bool write_log;
-    std::string semantic_role;
+    // Sampling-bias fix (findings.md Phase 2.2/3.0, same as CHAOSL1DForward
+    // 7387649): skip a geometric(p=0.1) number of eligible events before
+    // the first injection, so maxFaults=1 lands on a seed-dependent event
+    // instead of always the first eligible one (same dynamic instruction
+    // every rep on a deterministic stream).
+    uint64_t events_to_skip = 0;
 
     std::mt19937 rng;
     std::random_device rd;
-    std::geometric_distribution<unsigned> inter_fault_cycles_dist;
-    OutputStream *log_stream;
+    OutputStream *log_stream = nullptr;
 
-    EventFunctionWrapper attackEvent;
-    void scheduleAttackEvent(Cycles delay);
-    void attackCheck();
-    void processFault(ThreadID tid);
-
-    struct CHAOSRASStats : public statistics::Group {
-        statistics::Scalar numFaultsInjected;      // suppressions applied
-        statistics::Scalar numRasRecordMisses;     // DUE turned unreported
-        statistics::Scalar numSkippedNoFault;      // head not faulting
-        CHAOSRASStats(statistics::Group *parent);
-    };
-    std::unique_ptr<CHAOSRASStats> stats;
+    bool inWindow();
 };
 
 } // namespace gem5
+
 #endif // __CPU_O3_CHAOS_RAS_HH__

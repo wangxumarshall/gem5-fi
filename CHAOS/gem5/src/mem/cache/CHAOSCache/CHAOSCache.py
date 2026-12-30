@@ -30,6 +30,25 @@ class CHAOSCache(SimObject):
     targetByteOffset = Param.Int(-1, "Directed: pin the fault to this byte "
         "offset within the target block (0..blockSize-1). -1 = random "
         "byte (original).")
+    # §2.7/§2.11 field-level fault: which CacheBlk field to corrupt.
+    #   data  (default): corrupt the data byte (orig behavior; byteOffset/mask).
+    #   valid : invalidate the block (§2.7 valid field; sed/secded also use this
+    #           for the Corrected path). Models a 'valid bit flip' -> block
+    #           re-fetched on next access.
+    #   dirty : toggle the dirty bit (§2.7 dirty field; clean block written-
+    #           back spuriously, or dirty block dropped).
+    #   coh   : toggle a coherence bit (§2.7 coh field; shared<->modified flip).
+    # tag(F5 same-set legal tag) + repl(replacement meta) DEFERRED (need
+    # lookup of another legal tag / repl meta, more plumbing).
+    # v1.2 Phase 14 (plan item 2): victim/writeback path fault — corrupt the
+    # data AS IT LEAVES the cache in a writeback packet (the victim buffer
+    # path; the cache array itself stays clean — the corruption only exists
+    # in flight to the next level).
+    victimFault = Param.Bool(False, "victim/writeback path fault mode")
+    targetField = Param.String("data",
+        "§2.7/§2.11 field-level fault: data (default, byteOffset/mask) | "
+        "valid (invalidate block) | dirty (toggle dirty bit) | coh (toggle "
+        "coherence bit) | data_shift (C09 rotate) | tag(F5)")
     pairedSector = Param.Bool(False,
         "Phase 5 §7.7 paired-sector 128B fault-domain proxy: when set, the "
         "fault is applied to BOTH the target 64B block AND its 128B-aligned "
@@ -38,39 +57,24 @@ class CHAOSCache(SimObject):
         "a PROXY (not a cycle-exact Kunpeng L3 model); the paired partner must "
         "be VALID+resident to be corrupted (else only the primary is faulted, "
         "logged honestly). Use on a 64B-line cache designated as 'L3'.")
+    l1iSemanticField = Param.String("none",
+        "§2.11 L1I A64 field stratification: none/opcode/rn/rm/rd/imm12/cond")
     protectionModel = Param.String("none",
-        "S0-3: protection-aware ECC model (plan §4.2, §2.3 N1 TRM Table 9-1 "
-        "proxy). none = raw (no ECC, escape). sed = single-error-detect "
-        "(1-bit: line invalidate/refetch; >=2-bit: silent SDC). secded = "
-        "single-error-correct double-error-detect (1-bit: Corrected; 2-bit: "
-        "DetectedContained via poison). secded_poison = SECDED + poison "
-        "(2-bit: poison+propagate Latent/DetectedContained; >=3-bit: SDC). "
-        "parity_interleaved = L2 TLB parity (1-bit: re-walk; same-parity "
-        "2-bit: silent). When != none, the injector reports the ECC outcome "
-        "(EccCorrected/Poisoned/Latent) in its log for classify_run_pa's "
-        "nine-class split.")
-    targetField = Param.String("data",
-        "Injection field: data (legacy byte-level, default) | rd | rn | rm | "
-        "opcode — A64 instruction-encoding fields (L1I semantic-field FI, "
-        "§5.8C). rd=bits[4:0], rn=bits[9:5], rm=bits[20:16], opcode=bits[28:23] "
-        "within the 32-bit instruction word at targetByteOffset (4B-aligned). "
-        "The faultMask/bitsToChange select bits WITHIN the field. "
-        "| tag — §5.8B: bit_flip corrupts the block's tag (false-hit / "
-        "aliasing: the block answers lookups for the WRONG address); "
-        "tag_to_legal (F5) rewrites the tag to that of ANOTHER valid block "
-        "in the SAME set (legal-domain substitution, 'read another line of "
-        "the same set'). | valid — clear the valid bit (block contents no "
-        "longer answer; the line is refetched — models a tag-SED 1-bit "
-        "invalidate outcome). | dirty — set/clear the dirty bit (a modified "
-        "line written back as clean LOSES the store: silent data loss; a "
-        "clean line marked dirty forces a spurious writeback). | repl — "
-        "poison the block's replacement data so the RP picks a hot line as "
-        "victim (premature eviction of live data). | coh — flip a coherence "
-        "permission bit (Writable/Readable: a hit may be denied or a write "
-        "assert — loud vs silent contrast). "
-        "| victim — §5.8A: corrupt the writeback payload IN FLIGHT after it "
-        "was copied from the intact block (eviction data-path fault: the "
-        "cache line is fine, the data that goes DOWN is wrong; event-driven "
-        "via the BaseCache::writebackBlk hook, gates probability/firstClock/"
-        "lastClock/maxFaults).")
+        "§1.2 protection-aware modeling layer (N1 TRM Table 9-1 PROXY). "
+        "Post-injection, the injector applies protection logic keyed on "
+        "popcount(mask) (bits this fault flips) to decide the observable "
+        "outcome. 'none' (default = raw upper bound, leave corruption = "
+        "escape, zero regression vs prior behavior); 'sed' (L1I data proxy: "
+        "1-bit -> invalidate block = Corrected, >=2-bit -> silent = escape); "
+        "'secded_poison' (L1D/L2 data proxy: 1-bit -> undo injection = "
+        "Corrected, 2-bit -> poison-log + leave = Latent (classic cache has "
+        "no poison bit, E3 proxy), >=3-bit -> silent); 'secded' (L1D/L2 tag "
+        "proxy: 1-bit -> undo = Corrected, 2-bit -> invalidate block = "
+        "DetectedContained, >=3-bit -> silent false-hit). Each cell should "
+        "run 'none' (raw sensitivity) vs the proxy value "
+        "(protection-aware escape rate). Does NOT convert to product FIT.")
+    # LSU W2/W6 (05 r2-r8): event-normalized trigger tier; "off" = legacy.
+    lsuTier = Param.String("off", "off | F0 | F1 | F2 | F3 | F4 | F5 | F6")
+    lsuWarmupEvents = Param.UInt64(0, "eligible events skipped before arming")
+    lsuSpanEvents = Param.UInt64(1000, "F0 uniform window size")
     writeLog = Param.Bool(True, "Write a log file")

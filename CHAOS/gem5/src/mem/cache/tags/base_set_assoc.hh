@@ -54,6 +54,7 @@
 #include "base/logging.hh"
 #include "base/types.hh"
 #include "mem/cache/cache_blk.hh"
+#include "mem/cache/cache_fi.hh"
 #include "mem/cache/replacement_policies/base.hh"
 #include "mem/cache/replacement_policies/replaceable_entry.hh"
 #include "mem/cache/tags/base.hh"
@@ -92,16 +93,6 @@ class BaseSetAssoc : public BaseTags
      typedef BaseSetAssocParams Params;
 
     /**
-     * CHAOS fault-injection support (§5.8B repl-field injection):
-     * expose the replacement policy via the supported narrow accessor
-     * (BaseTags::getReplacementPolicy). Same G3 pattern as
-     * Cache::getTags().
-     */
-    replacement_policy::Base* getReplacementPolicy() const override
-    { return replacementPolicy; }
-
-
-    /**
      * Construct and initialize this tag store.
      */
     BaseSetAssoc(const Params &p);
@@ -137,6 +128,7 @@ class BaseSetAssoc : public BaseTags
     CacheBlk* accessBlock(const PacketPtr pkt, Cycles &lat) override
     {
         CacheBlk *blk = findBlock({pkt->getAddr(), pkt->isSecure()});
+        blk = cacheFiM002Access(name().c_str(), this, pkt, blk, blkSize);
 
         // Access all tags in parallel, hence one in each way.  The data side
         // either accesses all blocks in parallel, or one block sequentially on
@@ -193,6 +185,9 @@ class BaseSetAssoc : public BaseTags
         // Choose replacement victim from replacement candidates
         CacheBlk* victim = entries.empty() ? nullptr :
             static_cast<CacheBlk*>(replacementPolicy->getVictim(entries));
+
+        victim = cacheFiM006Victim(name().c_str(), this, key.address,
+                                   victim, entries, blkSize);
 
         // There is only one eviction for this replacement
         evict_blks.push_back(victim);

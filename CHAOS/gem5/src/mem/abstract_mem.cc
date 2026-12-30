@@ -44,6 +44,7 @@
 
 #include "base/loader/memory_image.hh"
 #include "base/loader/object_file.hh"
+#include "mem/cache/cache_fi.hh"
 #include "cpu/thread_context.hh"
 #include "debug/LLSC.hh"
 #include "debug/MemoryAccess.hh"
@@ -448,6 +449,7 @@ AbstractMemory::access(PacketPtr pkt)
         if (pmemAddr) {
             pkt->setData(host_addr);
         }
+        cacheFiOnMemoryRead(pkt);
         TRACE_PACKET(pkt->req->isInstFetch() ? "IFetch" : "Read");
         if (collectStats) {
             stats.numReads[pkt->req->requestorId()]++;
@@ -466,6 +468,7 @@ AbstractMemory::access(PacketPtr pkt)
         if (writeOK(pkt)) {
             if (pmemAddr) {
                 pkt->writeData(host_addr);
+                cacheFiOnMemoryWrite(pkt);
                 DPRINTF(MemoryAccess, "%s write due to %s\n",
                         __func__, pkt->print());
             }

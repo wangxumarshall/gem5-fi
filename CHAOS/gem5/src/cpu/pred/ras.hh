@@ -147,6 +147,9 @@ class ReturnAddrStack : public SimObject
 
     void reset();
 
+    unsigned tos(ThreadID tid) const { return addrStacks[tid].tos; }
+    unsigned depth(ThreadID tid) const { return addrStacks[tid].usedEntries; }
+
     /**
      * Pushes an address onto the RAS.
      * @param PC The current PC (should be a call).

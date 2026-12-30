@@ -41,6 +41,7 @@
 #ifndef __ARCH_ARM_TLB_HH__
 #define __ARCH_ARM_TLB_HH__
 
+#include <string>
 
 #include "arch/arm/faults.hh"
 #include "arch/arm/pagetable.hh"
@@ -110,13 +111,6 @@ class TlbTestInterface
 
 class TLB : public BaseTLB
 {
-    // §5.7B pfn_to_mapped_page: the injector enumerates the TLB's valid
-    // entries (the `table` AssociativeCache is protected) to substitute the
-    // hit entry's pfn with ANOTHER live page's pfn. Same trust level as the
-    // existing chaosTLB hook (the injector is sim-infrastructure, not guest
-    // code); friend keeps the container private to everyone else.
-    friend class ::gem5::CHAOSArmTLB;
-
   protected:
     class Table : public AssociativeCache<TlbEntry>
     {
@@ -208,6 +202,11 @@ class TLB : public BaseTLB
   public:
     using Params = ArmTLBParams;
     using Lookup = TlbEntry::KeyType;
+
+    // §2.10 CHAOSArmTLB F5 (Phase 4.4): expose the entry table for
+    // iteration (the injector picks another MAPPED entry's pfn as the
+    // legal-domain substitute target). Read-only use only.
+    const Table &entryTable() const { return table; }
     using LookupLevel = enums::ArmLookupLevel;
 
     TLB(const Params &p);
@@ -234,10 +233,55 @@ class TLB : public BaseTLB
 
     // Phase 3 §六.4 item 3: CHAOSArmTLB TLB-entry injector hook. Set from a
     // config (the injector SELF-ATTACHES via this setter); TLB::lookup
-    // calls chaosTLB->maybeCorrupt(retval, va) on a hit to corrupt the entry's
-    // pfn before returning. nullptr = no injector (hot-path short-circuit).
+    // calls chaosTLB->maybeCorrupt(retval, va, ...) on a hit to corrupt the
+    // entry's pfn before returning. nullptr = no injector (hot-path
+    // short-circuit).
     class ::gem5::CHAOSArmTLB *chaosTLB = nullptr;
     void setChaosTLB(::gem5::CHAOSArmTLB *p) { chaosTLB = p; }
+
+    // [MDSPEC][R4-4] Request identity of the translation IN FLIGHT at this
+    // TLB lookup. Set by MMU::getTE (the only lookup caller that owns the
+    // RequestPtr) immediately before its MMU::lookup calls and cleared right
+    // after, so the CHAOSArmTLB hook inside TLB::lookup can bind the fault
+    // chain to the request whose translation consumed the corrupted entry
+    // (seq-PRIMARY correlation, user ruling 2026-10-20). 0 = no Request
+    // identity at this lookup (table-walker mmu->lookup / functional
+    // translateFunctional paths) — the chain then degrades honestly to the
+    // labeled address fallback only. Read synchronously inside TLB::lookup
+    // (gem5 is event-driven single-threaded; no cross-event lifetime).
+    uint64_t chaosLookupReqSeq = 0;   // Request-stamped dyn-inst seq
+    uint64_t chaosLookupReqSize = 0;  // Request byte size
+    // [MMU-TRACE v4] TRACE-ONLY synthetic seq for Execute-mode lookups whose
+    // Request has no inst seq. It NEVER participates in a fault-model gate
+    // (those keep reading chaosLookupReqSeq, which stays 0 for fetch), so
+    // translation/permission/fault semantics are unchanged. Only the MMU
+    // trace transaction identity is created from it.
+    uint64_t chaosLookupSyntheticSeq = 0;
+
+    // [MMU-TRACE v1] Translation identity in flight at this lookup (set by
+    // MMU::getTE / propagated through multiLookup). Read synchronously inside
+    // TLB::lookup; 0 = no MMU trace context.
+    uint64_t chaosMmuTranslationId = 0;
+    uint64_t chaosMmuUniqueReqId = 0;
+    // One TLBI operation id shared by every TLB instance the operation
+    // traverses (set by MMU::flush / iflush / dflush).
+    uint64_t chaosTlbiId = 0;
+
+    // [MMU-PHASE3][M04] Cross-layer promotion context. TLB::multiLookup sets
+    // these around the promotion insert it performs on THIS TLB after a
+    // child layer returned a hit: the source instance and the REAL child
+    // lookup event that found the promoted entry. TLB::insert uses them to
+    // propagate the M04 fault registry to the promoted identity and to name
+    // the real source lookup in the lineage record. Empty/0 = an ordinary
+    // walker insert, never a promotion.
+    std::string chaosPromoteSrcInstance;
+    uint64_t chaosPromoteSrcLookupEvent = 0;
+    // Last tlb_lookup_hit event emitted by THIS TLB (0 = none). Read by the
+    // promoting layer right after the child lookup returns.
+    uint64_t chaosMmuLastLookupEventId = 0;
+    // Honest one-shot report for a configured decoy that could not be
+    // validated. Keeps a per-hit no-op from flooding the trace.
+    bool chaosM04DecoyNoopReported = false;
 
     int getsize() const { return size; }
 
@@ -322,6 +366,20 @@ class TLB : public BaseTLB
     void _flushMva(Addr mva, uint64_t asn, bool secure_lookup,
                    bool ignore_asn, ExceptionLevel target_el,
                    bool in_host, TypeTLB entry_type);
+
+    // [MMU-PHASE3][M04] Resident-decoy validation and cross-layer mutation.
+    // The scan follows nextLevel() down the stage-1 chain (dtb/itb ->
+    // l2_shared) and never enters a stage2 TLB.
+    void m04FindDecoy(const TlbEntry &hit, Addr decoy_pfn,
+                      TlbEntry *&entry, bool &pfn_seen);
+    unsigned m04PropagateAliasLineage(const Lookup &key, const TlbEntry &hit,
+                                      Addr old_pfn, Addr decoy_pfn,
+                                      uint64_t ptag, uint64_t activation_event,
+                                      uint64_t origin_seq,
+                                      const std::string &origin_instance,
+                                      uint64_t origin_entry_id,
+                                      uint32_t origin_generation,
+                                      const char *mode);
 
     /** Check if the tlb entry passed as an argument needs to
      * be "promoted" as a unified entry:

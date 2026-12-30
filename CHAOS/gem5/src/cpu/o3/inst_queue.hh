@@ -60,12 +60,19 @@
 #include "cpu/timebuf.hh"
 #include "enums/SMTQueuePolicy.hh"
 #include "sim/eventq.hh"
+// §2.5 CHAOSIQ: included so InstructionQueue::wakeDependents's inline hook can
+// call chaosIQ->shouldOmitWake(). Non-circular: CHAOSIQ.hh forward-declares
+// o3::InstructionQueue (does NOT include inst_queue.hh).
+#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
 
 namespace gem5
 {
 
 struct BaseO3CPUParams;
 struct IQUnitParams;
+
+// §2.5 CHAOSIQ forward decl.
+class CHAOSIQ;
 
 namespace memory
 {
@@ -175,6 +182,19 @@ class IQUnit : public SimObject
  * have the execute() function called on it.
  * @todo: Make IQ able to handle multiple FU pools.
  */
+// §2.5 CHAOSIQ F6 wake_phase (Phase 4.3): re-issues a delayed wakeup
+// broadcast after |phase_offset| cycles (method3 phase collapse proxy).
+class DelayedWakeEvent : public Event
+{
+  private:
+    InstructionQueue *iq;
+    DynInstPtr inst;
+  public:
+    DelayedWakeEvent(InstructionQueue *_iq, const DynInstPtr &_inst);
+    void process() override;  // in inst_queue.cc (IQ is incomplete here)
+    const char *description() const override { return "CHAOSIQ DelayedWake"; }
+};
+
 class InstructionQueue
 {
   public:
@@ -251,6 +271,14 @@ class InstructionQueue
 
     /** Returns number of free entries for a thread. */
     unsigned numFreeEntries(const DynInstPtr &inst);
+
+    /** RF/WB read-only view of the IQ-local ready scoreboard. */
+    bool
+    isRegReady(PhysRegIdPtr reg) const
+    {
+        return reg && !reg->isAlwaysReady() &&
+               regScoreboard[reg->flatIndex()];
+    }
 
     /** Returns whether or not the IQ is full. */
     bool isFull();
@@ -331,6 +359,14 @@ class InstructionQueue
     /** Wakes all dependents of a completed instruction. */
     int wakeDependents(const DynInstPtr &completed_inst);
 
+    // ---- ISU 5x3 formal experiment accessors (read/observe only, except
+    // wakePendingSrc which is the M002 delayed release delivery point). ----
+    bool scoreboardReady(RegIndex flat) const;
+    unsigned readyQueueSize(OpClass oc) const;
+    uint64_t readyTopSeq(OpClass oc) const;
+    int memDepsFor(const DynInstPtr &inst) const;
+    void wakePendingSrc(const DynInstPtr &inst, int srcIdx);
+
     /** Adds a ready memory instruction to the ready list. */
     void addReadyMemInst(const DynInstPtr &ready_inst);
 
@@ -370,6 +406,12 @@ class InstructionQueue
     /** Returns the number of used entries for a thread. */
     unsigned getCount(ThreadID tid) const;
 
+    // [LSU][STRICT-E2E] Read-only target-state probes for the RP01 stall
+    // trace (implemented in inst_queue.cc where DynInst is complete).
+    bool chaosInIQ(ThreadID tid, InstSeqNum seq) const;
+    bool chaosInReadyList(ThreadID tid, InstSeqNum seq) const;
+    bool chaosInReplayList(ThreadID tid, InstSeqNum seq) const;
+
     /** Debug function to print all instructions. */
     void printInsts();
 
@@ -398,6 +440,16 @@ class InstructionQueue
      */
     MemDepUnit memDepUnit[MaxThreads];
 
+    // §2.5 CHAOSIQ: raw pointer to the IQ fault injector. Set by the
+    // injector's startup() (dynamic_cast<O3CPU*> + o3IEW().instQueue.
+    // setChaosIQ(this)). nullptr = no injection (zero regression).
+    CHAOSIQ *chaosIQ = nullptr;
+
+  public:
+    /** §2.5 CHAOSIQ accessor (injector sets it at startup). */
+    void setChaosIQ(CHAOSIQ *p) { chaosIQ = p; }
+
+  private:
     /** The queue to the execute stage.  Issued instructions will be written
      *  into it.
      */

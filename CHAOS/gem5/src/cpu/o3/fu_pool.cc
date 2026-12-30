@@ -189,6 +189,40 @@ FUPool::getUnit(OpClass capability)
     return fu_idx;
 }
 
+bool
+FUPool::hasFreeUnit(OpClass capability)
+{
+    if (!capabilityList[capability])
+        return false;
+    for (int i = 0; i < numFU; ++i) {
+        if (!unitBusy[i] && funcUnits[i]->provides(capability))
+            return true;
+    }
+    return false;
+}
+
+int
+FUPool::peekUnit(OpClass capability)
+{
+    if (!capabilityList[capability])
+        return NoCapableFU;
+    const int n = fuPerCapList[capability].queueSize();
+    for (int off = 0; off < n; ++off) {
+        int fu_idx = fuPerCapList[capability].peekAt(off);
+        if (!unitBusy[fu_idx])
+            return fu_idx;
+    }
+    return NoFreeFU;
+}
+
+std::string
+FUPool::unitName(int fu_idx) const
+{
+    if (fu_idx < 0 || fu_idx >= numFU)
+        return "N/A";
+    return funcUnits[fu_idx]->name;
+}
+
 void
 FUPool::freeUnitNextCycle(int fu_idx)
 {

@@ -527,6 +527,16 @@ let {{
         ''' % { "reg" : reg, "destReg": destReg }
             destReg += 1
         if hi:
+            eWalkCode += '''
+        if (fpu_fi::active(12)) {
+            uint64_t old_low = (uint64_t)AA64FpDestP0_uw |
+                ((uint64_t)AA64FpDestP1_uw << 32);
+            fpu_fi::note_injection("neon64.Xtn2X.old_dest_low", old_low, 0,
+                                   -1, old_low);
+            AA64FpDestP0_uw = 0;
+            AA64FpDestP1_uw = 0;
+        }
+        '''
             for reg in range(0, 2):  # Explicitly merge with the lower half
                 eWalkCode += '''
         AA64FpDestP%(reg)d_uw = AA64FpDestP%(reg)d_uw;''' % { "reg" : reg }
@@ -985,6 +995,13 @@ let {{
         code += '''
         for (unsigned i = 0; i < sizeof(destReg); i++) {
             uint8_t index = srcReg2.bytes[i];
+            if (fpu_fi::active(11) && fpu_fi::lane() == (int)i &&
+                    index >= 16 * length) {
+                const uint8_t old_index = index;
+                index &= 0x0f;
+                fpu_fi::note_injection("neon64.Tbl1QX.index_alias",
+                                       old_index, index, (int)i, 0);
+            }
             if (index < 16 * length) {
                 destReg.bytes[i] = table.bytes[index];
             } else {
@@ -2558,6 +2575,17 @@ let {{
                   True)
     # SMULL, SMULL2 (by element)
     mullCode = "destElem = (BigElement)srcElem1 * (BigElement)srcElem2;"
+    umullCode = '''
+            destElem = (BigElement)srcElem1 * (BigElement)srcElem2;
+            if (fpu_fi::active(9) && fpu_fi::lane() == (int)i) {
+                BigElement full = destElem;
+                destElem = (BigElement)(full & 0xff);
+                fpu_fi::note_injection("neon64.UmullX.high_byte",
+                                       (uint64_t)full, (uint64_t)destElem,
+                                       (int)i, (uint64_t)srcElem1 |
+                                       ((uint64_t)srcElem2 << 8));
+            }
+    '''
     threeRegLongInstX("smull", "SmullElemX", "SimdMultOp", smallSignedTypes,
                       mullCode, byElem=True)
     threeRegLongInstX("smull", "SmullElem2X", "SimdMultOp", smallSignedTypes,
@@ -3342,6 +3370,14 @@ let {{
     # SSHL
     shlCode = '''
             int16_t shiftAmt = (int8_t)srcElem2;
+            if (shiftAmt < 0 && fpu_fi::active(10) &&
+                    fpu_fi::lane() == (int)i) {
+                fpu_fi::note_injection("neon64.UshlQX.shift_direction",
+                                       (uint64_t)(uint16_t)shiftAmt,
+                                       (uint64_t)(uint16_t)(-shiftAmt),
+                                       (int)i, (uint64_t)srcElem1);
+                shiftAmt = -shiftAmt;
+            }
             if (shiftAmt < 0) {
                 shiftAmt = -shiftAmt;
                 if (shiftAmt >= sizeof(Element) * 8) {
@@ -3644,7 +3680,7 @@ let {{
                       mullCode, byElem=True, hi=True)
     # UMULL, UMULL2 (vector)
     threeRegLongInstX("umull", "UmullX", "SimdMultOp", smallUnsignedTypes,
-                      mullCode)
+                      umullCode)
     threeRegLongInstX("umull", "Umull2X", "SimdMultOp", smallUnsignedTypes,
                       mullCode, hi=True)
     # UQADD
@@ -3652,7 +3688,15 @@ let {{
             destElem = srcElem1 + srcElem2;
             FPSCR fpscr = (FPSCR) FpscrQc;
             if (destElem < srcElem1 || destElem < srcElem2) {
-                destElem = (Element)(-1);
+                if (!(fpu_fi::active(8) && fpu_fi::lane() == (int)i)) {
+                    destElem = (Element)(-1);
+                } else {
+                    fpu_fi::note_injection("neon64.UqaddQX.saturate",
+                                           (uint64_t)(Element)(-1),
+                                           (uint64_t)destElem, (int)i,
+                                           (uint64_t)srcElem1 |
+                                           ((uint64_t)srcElem2 << 8));
+                }
                 fpscr.qc = 1;
             }
             FpscrQc = fpscr;

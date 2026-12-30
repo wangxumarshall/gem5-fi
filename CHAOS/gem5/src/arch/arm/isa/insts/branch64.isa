@@ -146,7 +146,13 @@ let {{
 
     # B conditional
     bCode = '''
-        if (testPredicate(CondCodesNZ, CondCodesC, CondCodesV, condCode))
+        /* IEX-M005: invert the execution-stage predicate decision only. */
+        [[maybe_unused]] bool _iex_taken =
+            testPredicate(CondCodesNZ, CondCodesC, CondCodesV, condCode);
+        _iex_taken = iex::m005_bcond(
+            xc->pcState().instAddr(), _iex_taken, CondCodesNZ, CondCodesC,
+            CondCodesV, condCode, RawPC + imm, RawPC + 4);
+        if (_iex_taken)
             NPC = purifyTaggedAddr(RawPC + imm, xc->tcBase(),
                                    currEL(xc->tcBase()), true);
         else

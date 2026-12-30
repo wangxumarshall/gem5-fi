@@ -47,26 +47,23 @@
 #include <iostream>
 #include <queue>
 
-namespace gem5
-{
-
-// Harpocrates IRF-ACE lifecycle hooks (harp plan Task 2.1). Defined in
-// CHAOSCov/CHAOSCov.cc; harp_enabled is false (no-op branch) unless a
-// CHAOSCov analyzer is mounted. class_type: 0=int, 1=float.
-void harp_cov_on_prf_alloc(int class_type, int idx);
-void harp_cov_on_prf_free(int class_type, int idx);
-extern bool harp_enabled;
-
-} // namespace gem5
-
 #include "base/logging.hh"
 #include "base/trace.hh"
 #include "cpu/o3/comm.hh"
+#include "cpu/o3/rnu_fi.hh"
 #include "cpu/o3/regfile.hh"
 #include "debug/FreeList.hh"
+// §2.2 CHAOSFreeList: included so UnifiedFreeList::getReg's inline hook can
+// call chaosFreeList->maybeCorrupt(). Non-circular: CHAOSFreeList.hh only
+// forward-declares o3::UnifiedFreeList (does NOT include free_list.hh).
+#include "cpu/o3/CHAOSFreeList/CHAOSFreeList.hh"
+#include "cpu/o3/rfwb.hh"
 
 namespace gem5
 {
+
+// §2.2 CHAOSFreeList forward decl (raw pointer member below).
+class CHAOSFreeList;
 
 namespace o3
 {
@@ -88,25 +85,16 @@ class SimpleFreeList
     std::queue<PhysRegIdPtr> freeRegs;
 
   public:
+    // §2.2 CHAOSFreeList: set by UnifiedFreeList at injector startup so the
+    // getReg() hook knows the class + reaches the injector. Defaults safe
+    // (chaosFreeList=nullptr = no injection; classValue=0 = IntRegClass).
+    int classValue = 0;
+    CHAOSFreeList *chaosFreeList = nullptr;
 
     SimpleFreeList() {};
 
     /** Add a physical register to the free list */
-    void addReg(PhysRegIdPtr reg)
-    {
-        // Harpocrates IRF-ACE: free event (closes the slot's open interval;
-        // the post-last-read idle tail is un-ACE and never accumulated).
-        // Int/float classes only — see getReg's comment.
-        if (harp_enabled) {
-            const auto cls = reg->classValue();
-            if (cls == IntRegClass || cls == FloatRegClass)
-                harp_cov_on_prf_free(cls == IntRegClass ? 0 : 1,
-                                     reg->index());
-            else if (cls == VecRegClass)
-                harp_cov_on_prf_free(2, reg->index());
-        }
-        freeRegs.push(reg);
-    }
+    void addReg(PhysRegIdPtr reg) { RFWB::onPhysFree(classValue, reg); freeRegs.push(reg); RNUI::onFree(classValue, reg); }
 
     /** Add physical registers to the free list */
     template<class InputIt>
@@ -122,20 +110,25 @@ class SimpleFreeList
     {
         assert(!freeRegs.empty());
         PhysRegIdPtr free_reg = freeRegs.front();
-        freeRegs.pop();
-        // Harpocrates IRF-ACE: allocation event (free-list residency is
-        // un-ACE; resets any stale interval state for the slot). Only the
-        // int and float classes are tracked (SimpleFreeList is shared by
-        // all classes; vec/pred/mat/cc indices would overflow the float
-        // space — measured segfault before this guard).
-        if (harp_enabled) {
-            const auto cls = free_reg->classValue();
-            if (cls == IntRegClass || cls == FloatRegClass)
-                harp_cov_on_prf_alloc(cls == IntRegClass ? 0 : 1,
-                                      free_reg->index());
-            else if (cls == VecRegClass)
-                harp_cov_on_prf_alloc(2, free_reg->index());
+        // W4 final D22 CHAOSFreeList head_stuck: PRE-pop hook — a stuck
+        // head pointer hands out the SAME id every time WITHOUT advancing
+        // (the injector mutates free_reg to the frozen id; true return =
+        // caller must NOT pop). nullptr / other modes = zero regression.
+        if (chaosFreeList
+            && chaosFreeList->maybeStuckHead(classValue, free_reg)) {
+            return free_reg;
         }
+        freeRegs.pop();
+        RFWB::onPhysAlloc(classValue, free_reg);
+        RNUI::onAlloc(classValue, free_reg);
+        // §2.2 CHAOSFreeList: post-pop hook. NOTE: rename calls
+        // SimpleFreeList::getReg() directly (rename_map.cc:91 via
+        // freeList = &(UnifiedFreeList::freeLists[i])), NOT
+        // UnifiedFreeList::getReg(type) — so the hook MUST be here. The
+        // chaosFreeList ptr + class value are set by UnifiedFreeList's
+        // setChaosFreeList() at injector startup (propagated to all
+        // per-class SimpleFreeLists). nullptr = no injection (zero regression).
+        if (chaosFreeList) chaosFreeList->maybeCorrupt(classValue, free_reg);
         return free_reg;
     }
 
@@ -195,6 +188,26 @@ class UnifiedFreeList
      */
     PhysRegFile *regFile;
 
+    // §2.2 CHAOSFreeList: raw pointer to the freelist fault injector. Set by
+    // the injector's startup() (dynamic_cast<O3CPU*> + physFreeList().
+    // setChaosFreeList(this)). nullptr = no injection (zero regression).
+    CHAOSFreeList *chaosFreeList = nullptr;
+
+  public:
+    /** §2.2 CHAOSFreeList accessor (injector sets it at startup). Propagates
+     *  the pointer + class value to each per-class SimpleFreeList so the
+     *  getReg() hook (which rename calls DIRECTLY via SimpleFreeList::getReg,
+     *  not UnifiedFreeList::getReg) can reach the injector. */
+    void setChaosFreeList(CHAOSFreeList *p) {
+        chaosFreeList = p;
+        for (int i = 0; i < (int)(sizeof(freeLists)/sizeof(freeLists[0])); i++) {
+            freeLists[i].chaosFreeList = p;
+            freeLists[i].classValue = i;
+        }
+    }
+
+  private:
+
     /*
      * We give UnifiedRenameMap internal access so it can get at the
      * internal per-class free lists and associate those with its
@@ -217,7 +230,15 @@ class UnifiedFreeList
     std::string name() const { return _name; };
 
     /** Gets a free register of type type. */
-    PhysRegIdPtr getReg(RegClassType type) { return freeLists[type].getReg(); }
+    PhysRegIdPtr getReg(RegClassType type) {
+        PhysRegIdPtr r = freeLists[type].getReg();
+        // §2.2 CHAOSFreeList: post-pop hook. pop_wrong mutates `r` (return a
+        // different legal physReg); mark_free re-adds an allocated physReg to
+        // the free list (history residue). nullptr = no injection (zero
+        // regression).
+        if (chaosFreeList) chaosFreeList->maybeCorrupt((int)type, r);
+        return r;
+    }
 
     /** Adds a register back to the free list. */
     template<class InputIt>
@@ -231,6 +252,19 @@ class UnifiedFreeList
     void
     addReg(PhysRegIdPtr freed_reg)
     {
+        // W4 final D19 CHAOSFreeList drop_release: PRE-push hook — the
+        // injector may SUPPRESS this one release (the freed physReg is NOT
+        // re-added; the free pool permanently shrinks by one). Covers both
+        // runtime release paths (rename.cc removeFromHistory + the
+        // freeingInProgress drain). Init is safe: PhysRegFile::initFreeList
+        // routes through addRegs->addReg, but chaosFreeList is still
+        // nullptr during construction (the injector self-attaches at
+        // startup()). nullptr / other modes = zero regression.
+        if (chaosFreeList
+            && chaosFreeList->maybeDropRelease(
+                   (int)freed_reg->classValue(), freed_reg)) {
+            return;
+        }
         freeLists[freed_reg->classValue()].addReg(freed_reg);
     }
 

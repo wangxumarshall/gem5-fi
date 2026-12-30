@@ -47,11 +47,11 @@
 #include "cpu/pred/bpred_unit.hh"
 #include "cpu/pred/branch_type.hh"
 #include "cpu/timebuf.hh"
+// §2.13 CHAOSBPU: forward decl (raw pointer member below).
+#include "cpu/o3/CHAOSBPU/CHAOSBPU.hh"
 
 namespace gem5
 {
-// Forward declaration: CHAOSBPU hooks BAC::predict (S8-4).
-class CHAOSBPU;
 
 struct BaseO3CPUParams;
 
@@ -341,12 +341,16 @@ class BAC
     /** BPredUnit. */
     branch_prediction::BPredUnit *bpu;
 
-    /** CHAOSBPU hook (S8-4): set by the injector's constructor. When
-     *  non-null, predict() calls maybeSubstituteTarget() after bpu->predict()
-     *  — may replace the predicted target (F5) or flip taken (F1). */
-    class gem5::CHAOSBPU *chaosBpu = nullptr;
-    void setChaosBPU(gem5::CHAOSBPU *p) { chaosBpu = p; }
+    // §2.13 CHAOSBPU: raw pointer to the branch-prediction fault injector.
+    // Set by the injector's startup() (cpu->o3BAC().setChaosBPU(this)).
+    // nullptr = no injection (zero regression).
+    gem5::CHAOSBPU *chaosBPU = nullptr;
 
+  public:
+    /** §2.13 CHAOSBPU accessor. */
+    void setChaosBPU(gem5::CHAOSBPU *p) { chaosBPU = p; }
+
+  private:
     /** Fetch target Queue. */
     FTQ *ftq;
 

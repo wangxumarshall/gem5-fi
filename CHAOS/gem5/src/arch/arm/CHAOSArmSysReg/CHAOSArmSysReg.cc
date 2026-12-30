@@ -56,17 +56,22 @@ namespace gem5
     void
     CHAOSArmSysReg::startup()
     {
-        // D4 fix: snapshot firstClock/lastClock as SIM TICKS at startup (the
-        // global tick domain is fixed by then). The ISA is not a ClockedObject
-        // and cannot reach curCycle()/clockEdge, so — consistent with the
-        // sibling CHAOSArmTLB (D1 fix) — firstClock/lastClock are interpreted
-        // as SIM TICKS (curTick domain), NOT CPU cycles. This removes the prior
-        // `first_clock * 1000` 1GHz nominal assumption (D4): that assumption
-        // broke on 2-3 GHz CPUs (500/333 tick-per-cycle), shifting the window
-        // by 2-3x. last_clock==0 means unrestricted (consistent across
-        // injectors).
-        first_tick = (Tick)first_clock;
-        last_tick = (last_clock == Cycles(0)) ? (Tick)0 : (Tick)last_clock;
+        // Convert the first/last Cycles window to Tick at sim-start (the
+        // global tick frequency is fixed by then). first_clock/last_clock are
+        // SIM cycles (global tick domain), not CPU cycles — this is an
+        // approximate advisory window (same limitation as CHAOSArmTLB, since
+        // the ISA is not a ClockedObject and can't reach the CPU clockEdge).
+        // Ticks per cycle = (1e12 ticks/s) / (cycles/s); for the standard
+        // 1 GHz sim clock that's 1000 ticks/cycle.
+        Tick tps = getClockFrequency();  // global ticks per second
+        // 1 cycle = tps / clock_hz ticks; but we don't know the CPU clock_hz
+        // from the ISA. Use the sim convention: treat first_clock as cycles
+        // of the global 1e12-tick domain -> ticks = first_clock * (tps/1e9)
+        // for a 1GHz nominal. To stay domain-agnostic, store cycle count and
+        // compare in ticks via curTick()/ (tps/1e9). Simplest: assume the
+        // standard 1GHz CPU (1000 tick/cycle) — documented approximation.
+        first_tick = first_clock * 1000;  // 1 GHz nominal: 1000 tick/cycle
+        last_tick = (last_clock == Cycles(0)) ? 0 : (last_clock * 1000);
     }
 
     CHAOSArmSysReg::~CHAOSArmSysReg() {}
@@ -86,8 +91,8 @@ namespace gem5
             case FaultType::BitFlip: return "bit_flip";
             case FaultType::StuckAtZero: return "stuck_at_zero";
             case FaultType::StuckAtOne: return "stuck_at_one";
-            case FaultType::Random: return "random";  // G7: clear -Wswitch
             case FaultType::ValueToLegal: return "value_to_legal";
+            case FaultType::Random: return "random";  // G7: clear -Wswitch
         }
         return "random";
     }
@@ -139,6 +144,9 @@ namespace gem5
                                  RegVal &val)
     {
         if (probability <= 0.0f || whitelist.empty()) return false;
+        // re-entrancy guard: value_to_legal's readMiscRegNoEffect(other)
+        // re-enters this hook — decline (no second injection, no recursion)
+        if (in_injection) return false;
         if (whitelist.find(idx) == whitelist.end()) return false;  // not whitelisted
         if (max_faults != 0 && faults_injected_count >= max_faults) return false;
 
@@ -153,16 +161,48 @@ namespace gem5
         if (now < first_tick) return false;
         if (last_tick != 0 && now > last_tick) return false;
 
-        // Probability gate: per-read Bernoulli. D5: use >= (consistent with
-        // CHAOSLSQFwd and CHAOSArmTLB; was >, letting probDist==probability
-        // slip through — a cross-injector inconsistency).
+        // Probability gate: per-read Bernoulli.
         std::uniform_real_distribution<float> probDist(0.0f, 1.0f);
-        if (probDist(rng) >= probability) return false;
+        if (probDist(rng) > probability) return false;
 
         FaultType chosen = fault_type_enum;
         if (fault_type_enum == FaultType::Random) {
             int i = random_fault_distribution(rng);
             chosen = static_cast<FaultType>(i);
+        }
+
+        // §2.10 F5 value_to_legal (Phase 4.5): substitute with the CURRENT
+        // value of ANOTHER whitelisted sysreg (legal in-use configuration ->
+        // silent misconfiguration instead of an illegal-value fault). Needs
+        // >= 2 whitelist entries; single-entry whitelist declines honestly.
+        if (chosen == FaultType::ValueToLegal) {
+            if (whitelist.size() < 2) return false;
+            in_injection = true;   // guard: the read below re-enters us
+            uint32_t other = idx;
+            for (int t = 0; t < 16 && other == idx; ++t) {
+                auto it = whitelist.begin();
+                std::advance(it, rng() % whitelist.size());
+                other = *it;
+            }
+            if (other == idx) return false;
+            RegVal old_val = val;
+            val = isa->readMiscRegNoEffect(other);
+            in_injection = false;
+            stats->numFaultsInjected++;
+            ++faults_injected_count;
+            if (write_log) {
+                *(log_stream->stream())
+                    << "Tick: " << curTick()
+                    << ", Site: arm_sysreg_read"
+                    << ", Reg: " << (reg_name ? reg_name : "(?)")
+                    << ", idx: " << idx
+                    << ", old: 0x" << std::hex << old_val
+                    << ", new: 0x" << val
+                    << ", FaultType: value_to_legal"
+                    << ", source_reg_idx: " << std::dec << other
+                    << std::endl;
+            }
+            return true;
         }
 
         uint64_t mask = fault_mask ? fault_mask : generateRandomMask(
@@ -171,20 +211,6 @@ namespace gem5
 
         RegVal old_val = val;
         switch (chosen) {
-            case FaultType::ValueToLegal: {
-                // F5 (§5.7B): AND with a legal-form mask. For TTBR-class
-                // registers (page-table bases), ~0xFFF aligns to a page-
-                // table base FORM — a legal shape but WRONG base (silent
-                // wrong-page-table direction). Others: keep upper half.
-                bool is_ttbr = (reg_name &&
-                    (strstr(reg_name, "ttbr0") || strstr(reg_name, "ttbr1")));
-                RegVal legal_mask = is_ttbr ? ~(RegVal)0xFFF
-                                            : ((RegVal)0xFFFFFFFFULL << 32);
-                RegVal old_val2 = val;
-                val &= legal_mask;
-                if (val == old_val2) return false;  // already legal-form
-                break;
-            }
             case FaultType::StuckAtZero:
                 val &= ~mask;
                 stats->numStuckAtZero++;

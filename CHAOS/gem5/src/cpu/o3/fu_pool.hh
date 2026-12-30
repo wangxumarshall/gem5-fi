@@ -111,6 +111,15 @@ class FUPool : public SimObject
          */
         inline int getFU();
 
+        /** Non-mutating peek: the next FU index this queue would return. */
+        int peekFU() const { return funcUnitsIdx[idx]; }
+        int peekAt(int off) const {
+            int p = idx + off;
+            if (p >= size) p -= size;
+            return funcUnitsIdx[p];
+        }
+        int queueSize() const { return size; }
+
       private:
         /** Circular queue index. */
         int idx;
@@ -198,6 +207,13 @@ class FUPool : public SimObject
     bool isPipelined(OpClass capability) {
         return pipelined[capability];
     }
+
+    /** Non-mutating availability check used by the ISU experiment hooks. */
+    bool hasFreeUnit(OpClass capability);
+    /** Non-mutating look at the FU index getUnit() would return now. */
+    int peekUnit(OpClass capability);
+    /** Human-readable name of a concrete FU index (or "N/A"). */
+    std::string unitName(int fu_idx) const;
 
     /** Have all the FUs drained? */
     bool isDrained() const;

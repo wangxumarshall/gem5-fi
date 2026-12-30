@@ -39,17 +39,24 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include "cpu/o3/MMUPropagation/MMUPropagation.hh"
 #include "cpu/o3/lsq.hh"
+#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
+#include "cpu/o3/CHAOSAddrPath/CHAOSAddrPath.hh"  // §2.4 full def for maybeCorrupt
+#include "cpu/o3/CHAOSLSQFwd/CHAOSLSQFwd.hh"  // [DA04] full def for BE fault
+#include "cpu/o3/CHAOSPropagation/CHAOSPropagation.hh"  // [LSU][OBS-L3] L3 hooks
+#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-3 M005 LSQ squash obs
 
 #include <algorithm>
 #include <list>
 #include <string>
 
+#include "arch/arm/faults.hh"  // [LSU][V3.2.12][A01] ArmISA::getFaultVAddr
 #include "base/compiler.hh"
 #include "base/logging.hh"
 #include "cpu/o3/cpu.hh"
-#include "cpu/o3/CHAOSAddrPath/CHAOSAddrPath.hh"  // P-D2: address-path FI hook
 #include "cpu/o3/dyn_inst.hh"
+#include "cpu/o3/disp_fi.hh"
 #include "cpu/o3/iew.hh"
 #include "cpu/o3/limits.hh"
 #include "debug/Drain.hh"
@@ -271,6 +278,7 @@ LSQ::insertLoad(const DynInstPtr &load_inst)
     ThreadID tid = load_inst->threadNumber;
 
     thread[tid].insertLoad(load_inst);
+    DispFI::onLQInsert(load_inst.get(), (int64_t)load_inst->lqIdx);
 }
 
 void
@@ -325,7 +333,18 @@ LSQ::writebackStores()
 void
 LSQ::squash(const InstSeqNum &squashed_num, ThreadID tid)
 {
+    // ROB-M005 (round-3): passive record of the LSQ's own squash cutoff and
+    // per-victim evictions. Read-only — does not alter the queue or the
+    // instructions.
+    if (cpu->chaosROBFault) {
+        cpu->chaosROBFault->observeM005Squash("lsq", tid, squashed_num,
+                                              "begin", nullptr);
+    }
     thread.at(tid).squash(squashed_num);
+    if (cpu->chaosROBFault) {
+        cpu->chaosROBFault->observeM005Squash("lsq", tid, squashed_num,
+                                              "end", nullptr);
+    }
 }
 
 bool
@@ -446,6 +465,12 @@ LSQ::sendRetryResp()
 bool
 LSQ::recvTimingResp(PacketPtr pkt)
 {
+    // LSU W5 L04: response-pairing corruption — when a cache response
+    // arrives and the F6 CAS-success event notify fires (proxy), redirect
+    // the response to the WRONG LSQ unit (simulating a transaction-ID
+    // mismatch where the response goes to the wrong load).
+    chaosLsuF6Observe(ChaOSLsuEvent::CasSuccess);
+
     if (pkt->isError())
         DPRINTF(LSQ, "Got error packet back for address: %#X\n",
                 pkt->getAddr());
@@ -763,6 +788,89 @@ LSQ::pushRequest(const DynInstPtr& inst, bool isLoad, uint8_t *data,
     // operation
     [[maybe_unused]] bool isAtomic = !isLoad && amo_op;
 
+    // LSU W4 A-series PRE hook (W1 ⑦ ruling): pushRequest entry = the AGU's
+    // raw output, the single mandatory pass-through point BEFORE split
+    // decision and Request construction. Mutates the by-value addr/size
+    // copies so every downstream consumer sees the fault. byte_enable is a
+    // const ref here — BE mutation is NOT offered at this hook (A06 does
+    // size only; documented in 09 §3-W4).
+    // [LSU][V3.3.3][A01] retry exclusion (ledger L-A01): a pushRequest
+    // re-entry with translationStarted() already true reuses
+    // inst->savedRequest below and discards the mutated by-value addr, so
+    // the PRE hook would inject into a dead copy and still count the retry
+    // as a new eligible event (A01-R03: a01_ea_discarded;
+    // applied_to_request=0; discard_reason=saved_request_reuse). The retry
+    // is never an eligible event: skip the whole block (staging, control
+    // probe, injection) and count the skip for provenance.
+    if (cpu->chaosAddrPathPre && !inst->translationStarted()) {
+        const Addr pre_old_addr = addr;
+        const unsigned int pre_old_size = size;
+        size = cpu->chaosAddrPathPre->maybeCorruptPre(addr, size, isLoad,
+                                                      flags, inst->seqNum,
+                                                      inst->pcState().instAddr());
+        uint64_t a01_ptag = 0;   // [LSU][V3.2.12][A01]
+        // [LSU][OBS-L3] register the PRE-family injection with the L3
+        // propagation tracer (inj + addr_form nodes + addr registry).
+        // lastPreHookInjected() also covers the flag-only modes (S06/L02
+        // leave addr/size untouched — a before/after compare here would
+        // miss them); their chain honestly stops at addr_form (no faulted
+        // address to track). nullptr tracer / no injection = no-op.
+        if (cpu->chaosPropagation &&
+            cpu->chaosAddrPathPre->lastPreHookInjected()) {
+            a01_ptag = cpu->chaosPropagation->registerInjection(
+                "lsq_pushRequest_PRE", inst->seqNum, pre_old_addr, addr,
+                isLoad, pre_old_size, size);
+        }
+        // [LSU][V3.2.12][A01] the staged golden/actual EA record → the
+        // abort-survivable a01_ea chain node (single-writer discipline:
+        // CHAOSPropagation is the only prop-trace writer).
+        if (cpu->chaosPropagation &&
+            cpu->chaosAddrPathPre->a01EAStaged()) {
+            const chaos_a01::EACoords &a01_staged_ea =
+                cpu->chaosAddrPathPre->stagedA01EA();
+            cpu->chaosPropagation->noteA01EA(a01_ptag, a01_staged_ea);
+            // [LSU][V3.2.12][A01] replay-discard coverage node: the hook
+            // injected, but this pushRequest will take the savedRequest
+            // reuse branch below (translationStarted() already true), so
+            // the corrupted by-value addr is discarded before any Request
+            // is built and the load serves the saved (golden) EA — no
+            // memory chain at the actual EA can exist. Emit the honest
+            // on-chain fact instead of leaving the absence silent
+            // (read-only; the a01_ea node above is unchanged).
+            if (inst->translationStarted())
+                cpu->chaosPropagation->noteA01EADiscarded(a01_ptag,
+                                                          a01_staged_ea);
+            cpu->chaosAddrPathPre->clearStagedA01EA();
+        }
+        // [LSU][V3.2.12][A03] the staged F5 eligibility-stream records →
+        // the sink (single-writer discipline; the a01_ea contract): one
+        // a03_activation node per run (the emit-once guard is sink-side)
+        // and one a03_stream node per fired eligible load, then clear the
+        // staged flag. ptag = this load's chain ptag when its application
+        // changed the EA (STUCK_APPLIED → registered above); 0 for the
+        // ALREADY_STUCK no-change path (ptag=0 = not bound to one chain).
+        // Read-only observation only — A03's F5 fault semantics are
+        // unchanged.
+        if (cpu->chaosPropagation &&
+            cpu->chaosAddrPathPre->a03StreamStaged()) {
+            if (cpu->chaosAddrPathPre->a03Activated())
+                cpu->chaosPropagation->noteA03Activation(
+                    a01_ptag, cpu->chaosAddrPathPre->a03ActivationRecord());
+            cpu->chaosPropagation->noteA03Stream(
+                a01_ptag, cpu->chaosAddrPathPre->stagedA03Stream());
+            cpu->chaosAddrPathPre->clearStagedA03Stream();
+        }
+    } else if (cpu->chaosAddrPathPre) {
+        // [LSU][V3.3.3][A01] translation retry (see the guard comment
+        // above): count the excluded re-entry for provenance — no
+        // injection, no a01_ea/a03_stream node, no eligible-event ordinal.
+        cpu->chaosAddrPathPre->notePreRetrySkipped();
+    }
+
+    if (cpu->chaosIQ)
+        cpu->chaosIQ->isuLSURequest(inst, isLoad, addr, size,
+                                    static_cast<unsigned>(flags));
+
     ThreadID tid = cpu->contextToThread(inst->contextId());
     auto cacheLineSize = cpu->cacheLineSize();
     bool needs_burst = transferNeedsBurst(addr, size, cacheLineSize);
@@ -795,7 +903,25 @@ LSQ::pushRequest(const DynInstPtr& inst, bool isLoad, uint8_t *data,
                     size, flags, data, res, std::move(amo_op));
         }
         assert(request);
-        request->_byteEnable = byte_enable;
+        // W4 A06: the PRE hook may substitute the access size; keep the
+        // byte-enable consistent (all-true at the new size) or the
+        // Request::setByteEnable assert fires downstream.
+        request->_byteEnable = (byte_enable.size() == size)
+            ? byte_enable : std::vector<bool>(size, true);
+        // [DA04][LSU v3.2.4] Store byte-enable bit0 fault. The mask was just
+        // built for this request (all-true vector for an AArch64 store).
+        // Clear lane 0 only for the target dynamic store; address, size and
+        // store data are untouched. Every downstream consumer reads this
+        // same Request, so the mask reaches SQ drain and the cache write.
+        if (!isLoad && !isAtomic && inst->sqIdx >= 0 && cpu->lsqFwd &&
+                !flags.isSet(Request::LLSC) &&
+                !flags.isSet(Request::NO_ACCESS) &&
+                !(flags & Request::CACHE_BLOCK_ZERO) &&
+                !(flags & Request::STORE_NO_DATA)) {
+            cpu->lsqFwd->maybeCorruptStoreByteEnable(
+                request->_byteEnable, size, addr, inst->seqNum,
+                inst->sqIdx, inst->sqEntryGeneration, data);
+        }
         inst->setRequest();
         request->taskId(cpu->taskId());
 
@@ -827,6 +953,20 @@ LSQ::pushRequest(const DynInstPtr& inst, bool isLoad, uint8_t *data,
             // (e.g. re-exec).
             if (fault != NoFault)
                 inst->getFault() = fault;
+            // [LSU][V3.2.12][A01] the raised fault VA while the corrupted
+            // request is in flight (ArmISA::getFaultVAddr, declared at
+            // src/arch/arm/faults.hh:784; AbortFault stores faultAddr).
+            // noteA01FaultVA no-ops unless this seq is a registered A01
+            // chain, so non-A01 faults are untouched.
+            if (cpu->chaosPropagation && fault != NoFault) {
+                Addr a01_fva = 0;
+                if (ArmISA::getFaultVAddr(fault, a01_fva)) {
+                    cpu->chaosPropagation->noteA01FaultVA(
+                        inst->seqNum, a01_fva);
+                    cpu->chaosPropagation->noteA03FaultVA(
+                        inst->seqNum, a01_fva);
+                }
+            }
         } else if (isLoad) {
             inst->setMemAccPredicate(false);
             // Commit will have to clean up whatever happened.  Set this
@@ -848,6 +988,19 @@ LSQ::SingleDataRequest::finish(const Fault &fault, const RequestPtr &request,
     _fault.push_back(fault);
     numInTranslationFragments = 0;
     numTranslatedFragments = 1;
+    /* [W5X3-OBS-0222] Observe the translation-response handoff and the
+     * squash-discard decision so the fault->LSU->squash-terminal chain is
+     * proven at runtime (not inferred from the absence of a cache_request).
+     * Pure observation; never changes translation/dispatch behaviour. */
+    if (_inst && _inst->cpu && MMUPropagation::instance()) {
+        const bool prior_squash = _inst->isSquashed();
+        const bool released = isReleased();
+        const char *fs = (fault == NoFault) ? "NoFault"
+                          : (fault ? fault->name() : "NoFault");
+        const Addr pa = request->hasPaddr() ? request->getPaddr() : 0;
+        MMUPropagation::instance()->mmuNoteLsqTranslationFinish(
+            request, _inst.get(), fs, pa, prior_squash, released);
+    }
     /* If the instruction has been squahsed, let the request know
      * as it may have to self-destruct. */
     if (_inst->isSquashed()) {
@@ -870,6 +1023,17 @@ LSQ::SingleDataRequest::finish(const Fault &fault, const RequestPtr &request,
 
         LSQRequest::_inst->fault = fault;
         LSQRequest::_inst->translationCompleted(true);
+        // [LSU][V3.3][A03] translation-time faults (e.g. a page-table fault
+        // raised for the corrupted EA) surface here, not in the LSQ::read /
+        // LSQ::write return value. Bind the fault VA to the last a03_stream
+        // row of this dyn seq; no-op for every non-A03 sequence.
+        if (fault != NoFault && LSQRequest::_inst->cpu &&
+                LSQRequest::_inst->cpu->chaosPropagation) {
+            Addr fva = 0;
+            if (ArmISA::getFaultVAddr(fault, fva))
+                LSQRequest::_inst->cpu->chaosPropagation->noteA03FaultVA(
+                    LSQRequest::_inst->seqNum, fva);
+        }
     }
 }
 
@@ -915,6 +1079,16 @@ LSQ::SplitDataRequest::finish(const Fault &fault, const RequestPtr &req,
             } else {
                 _inst->fault = _fault[0];
                 setState(State::Fault);
+            }
+            // [LSU][V3.3][A03] split-request translation fault: bind the
+            // raised VA to the last a03_stream row (same rule as the single
+            // request path). No-op for non-A03 sequences.
+            if (_inst->fault != NoFault && _inst->cpu &&
+                    _inst->cpu->chaosPropagation) {
+                Addr fva = 0;
+                if (ArmISA::getFaultVAddr(_inst->fault, fva))
+                    _inst->cpu->chaosPropagation->noteA03FaultVA(
+                        _inst->seqNum, fva);
             }
         }
 
@@ -1131,27 +1305,44 @@ void
 LSQ::LSQRequest::sendFragmentToTranslation(int i)
 {
     numInTranslationFragments++;
-
-    // CHAOSAddrPath (P-D2): optionally zero a byte of the request's virtual
-    // address BEFORE translation. This is the faithful address->MMU
-    // boundary — the corrupted vaddr is what the PTW/MMU actually walks,
-    // reproducing core 179's D2 (0814: arch MSB d9 -> MMU saw 00).
-    // FS MODE REQUIRED: SE uses translateMmuOff (identity map, no fault on
-    // zeroed byte); only FS (SCTLR.M=1) routes through TLB->PTW where a
-    // non-canonical address faults. nullptr/prob==0 -> corruptAddr returns
-    // false immediately (hot-path short-circuit). Loads only — D2 is a
-    // load-data-return / address-path signature.
-    if (isLoad() && _inst->getCpuPtr()) {
-        auto *o3cpu = dynamic_cast<CPU *>(_inst->getCpuPtr());
-        if (o3cpu && o3cpu->addrPath) {
-            RequestPtr r = req(i);   // req(i) returns a RequestPtr (shared_ptr)
-            Addr va = r->getVaddr();
-            if (o3cpu->addrPath->corruptAddr(&va, _inst->seqNum)) {
-                r->setVaddr(va);
-            }
+    // §2.4 CHAOSAddrPath: corrupt the request vaddr BEFORE translateTiming
+    // (AGU address-path fault). HONEST: SE-inert (byte7 zero lands in SE
+    // 512MiB range, no fault); FS-only effective. nullptr = no injection.
+    if (_inst && _inst->cpu && _inst->cpu->chaosAddrPath) {
+        RequestPtr r = req(i);
+        const Addr post_old_vaddr = r->getVaddr();
+        uint64_t post_ptag = 0;   // [LSU][V3.2.12][A01]
+        if (_inst->cpu->chaosAddrPath->maybeCorrupt(r)) {
+            // [LSU][OBS-L3] post-hook family: register the injection (inj +
+            // addr_form nodes + addr registry; the request size is known
+            // here, so both sizes carry it — the corruption is address-only
+            // on this hook).
+            if (_inst->cpu->chaosPropagation)
+                post_ptag = _inst->cpu->chaosPropagation->registerInjection(
+                    "lsq_sendFragmentToTranslation", _inst->seqNum,
+                    post_old_vaddr, r->getVaddr(), isLoad(),
+                    r->getSize(), r->getSize());
+        }
+        // [LSU][V3.2.12][A01] the staged golden/actual EA record → the
+        // abort-survivable a01_ea chain node (single-writer discipline:
+        // CHAOSPropagation is the only prop-trace writer).
+        if (_inst->cpu->chaosPropagation &&
+            _inst->cpu->chaosAddrPath->a01EAStaged()) {
+            _inst->cpu->chaosPropagation->noteA01EA(
+                post_ptag, _inst->cpu->chaosAddrPath->stagedA01EA());
+            _inst->cpu->chaosAddrPath->clearStagedA01EA();
         }
     }
-
+    // [LSU][OBS-L3] mem_req node: this fragment's Request is about to leave
+    // for translation/memory — if its vaddr matches the addr registry
+    // (PRE family registered at pushRequest; post family just registered
+    // above) or its range covers a registered faulted cache byte, record
+    // the request node. Placed AFTER the corruption block so both families
+    // are covered by one call. nullptr tracer = no-op.
+    if (_inst && _inst->cpu && _inst->cpu->chaosPropagation)
+        _inst->cpu->chaosPropagation->noteMemRequest(
+            "lsq_sendFragmentToTranslation", _inst->seqNum, req(i),
+            _inst->lqIdx, _inst->sqIdx);
     _port.getMMUPtr()->translateTiming(req(i), _inst->thread->getTC(),
             this, isLoad() ? BaseMMU::Read : BaseMMU::Write);
 }
@@ -1636,6 +1827,20 @@ LSQ::write(LSQRequest* request, uint8_t *data, ssize_t store_idx)
     ThreadID tid = cpu->contextToThread(request->req()->contextId());
 
     return thread.at(tid).write(request, data, store_idx);
+}
+
+// [LSU][V3.3.3][RP01] Read-only accessors for the watchdog terminal
+// snapshot (observation only).
+LSQUnit &
+LSQ::getLSQUnit(ThreadID tid)
+{
+    return thread.at(tid);
+}
+
+unsigned
+LSQ::numLSQUnits() const
+{
+    return (unsigned)thread.size();
 }
 
 } // namespace o3

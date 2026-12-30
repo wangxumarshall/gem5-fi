@@ -47,6 +47,8 @@ let {{
             uint16_t _iz, _in;
             _in = bits(resTemp, intWidth - 1);
             _iz = ((resTemp & mask(intWidth)) == 0);
+            /* IEX-M006: audited SUBS Z-generation point (pre CondCodesNZ). */
+            _iz = (uint16_t)iex::m006_iz(xc->pcState().instAddr(), resTemp, _iz, _in);
             CondCodesNZ = (_in << 1) | _iz;
             DPRINTF(Arm, "(in, iz) = (%d, %d)\\n", _in, _iz);
         '''
@@ -64,6 +66,11 @@ let {{
                 CondCodesC = _ic;
                 DPRINTF(Arm, "(ic) = (%%d)\\n", _ic);
             ''' % carry
+        # IEX-M006: final NZCV witness after N/Z/C/V are all materialised.
+        code += '''
+            iex::m006_flags(xc->pcState().instAddr(), resTemp, CondCodesNZ,
+                            CondCodesC, CondCodesV);
+        '''
         return code
 
     oldC = 'CondCodesC'
@@ -141,7 +148,14 @@ let {{
     buildDataInst("eor", "Dest64 = Op164 ^ secOp;", buildCc = False)
     buildXSRegDataInst("eon", "Dest64 = Op164 ^ ~secOp;", buildCc = False)
     buildDataInst("sub", "Dest64 = resTemp = Op164 - secOp;", "sub")
-    buildDataInst("add", "Dest64 = resTemp = Op164 + secOp;", "add")
+    buildXImmDataInst("add", "Dest64 = resTemp = Op164 + secOp;", "add")
+    buildXSRegDataInst("add", '''
+        Dest64 = resTemp = Op164 + secOp;
+        /* IEX-M001: AddXSReg 32-bit boundary carry suppression. */
+        Dest64 = iex::m001_add(xc->pcState().instAddr(), Op164, secOp, Dest64);
+        resTemp = Dest64;
+    ''', "add")
+    buildXERegDataInst("add", "Dest64 = resTemp = Op164 + secOp;", "add")
     buildXSRegDataInst("adc",
             "Dest64 = resTemp = Op164 + secOp + %s;" % oldC, "add")
     buildXSRegDataInst("sbc",
@@ -212,15 +226,26 @@ let {{
         uint64_t mid1 = ((op1L * op2L) >> 32) + op1H * op2L;
         uint64_t mid2 = op1L * op2H;
         uint64_t result = ((uint64_t)(uint32_t)mid1 + (uint32_t)mid2) >> 32;
-        result += mid1 >> 32;
-        result += mid2 >> 32;
-        XDest = result + op1H * op2H;
+        /* IEX-M003: audited L214 cross-term carry point. */
+        result = iex::m003_l214(xc->pcState().instAddr(), op1H, op1L, op2H, op2L,
+                                mid1, mid2, result);
+        result += mid1 >> 32;                      /* L215 */
+        iex::m003_after215(xc->pcState().instAddr(), result);
+        result += mid2 >> 32;                      /* L216 */
+        iex::m003_after216(xc->pcState().instAddr(), result);
+        XDest = result + op1H * op2H;              /* L217 */
+        iex::m003_final(xc->pcState().instAddr(), op1H, op2H, result, XDest);
     ''', overrideOpClass="IntMultOp")
 
     buildDataXRegInst("asrv", 2,
         "Dest64 = shiftReg64(Op164, Op264, ASR, intWidth)")
-    buildDataXRegInst("lslv", 2,
-        "Dest64 = shiftReg64(Op164, Op264, LSL, intWidth)")
+    buildDataXRegInst("lslv", 2, '''
+        /* IEX-M002: effective shift-amount bit0 inversion at the LSLV call
+         * edge; Op264 itself and the shared shiftReg64 helper are untouched. */
+        Dest64 = shiftReg64(Op164,
+            iex::m002_lslv_amt(xc->pcState().instAddr(), Op164, Op264, intWidth),
+            LSL, intWidth);
+    ''')
     buildDataXRegInst("lsrv", 2,
         "Dest64 = shiftReg64(Op164, Op264, LSR, intWidth)")
     buildDataXRegInst("rorv", 2,
@@ -270,8 +295,13 @@ let {{
         }
         Dest64 = op2 == -1 ? -op1 : op2 ? op1 / op2 : 0;
     ''', overrideOpClass="IntDivOp")
-    buildDataXRegInst("udiv", 2, "Dest64 = Op264 ? Op164 / Op264 : 0",
-        overrideOpClass="IntDivOp")
+    buildDataXRegInst("udiv", 2, '''
+        /* IEX-M004: force the existing zero-result branch on a>=b>0. */
+        bool _iex_udiv_zero =
+            iex::m004_force_zero(xc->pcState().instAddr(), Op164, Op264);
+        Dest64 = (Op264 == 0 || _iex_udiv_zero) ? 0 : Op164 / Op264;
+        iex::m004_result(xc->pcState().instAddr(), Op164, Op264, Dest64);
+    ''', overrideOpClass="IntDivOp")
 
     buildDataXRegInst("cls", 1, '''
         uint64_t op1 = Op164;
@@ -280,7 +310,8 @@ let {{
         Dest64 = (op1 == 0) ? intWidth - 1 : (intWidth - 2 - findMsbSet(op1));
     ''')
     buildDataXRegInst("clz", 1, '''
-        Dest64 = (Op164 == 0) ? intWidth : (intWidth - 1 - findMsbSet(Op164));
+        /* IEX-M007: nonzero-only +1 count bias; zero input returns width. */
+        Dest64 = iex::m007_clz(xc->pcState().instAddr(), Op164, intWidth);
     ''')
     buildDataXRegInst("rbit", 1, '''
         Dest64 = reverseBits(Op164, intWidth/8);
@@ -672,11 +703,16 @@ let {{
     buildDataXCondRegInst("ccmp", condCompCode("sub", "-", False))
 
     condSelCode = '''
-        if (testPredicate(CondCodesNZ, CondCodesC, CondCodesV, condCode)) {
+        /* IEX-M006: CSEL EQ consumer witness (actual CC -> selection). */
+        [[maybe_unused]] bool _iex_csel_eq =
+            testPredicate(CondCodesNZ, CondCodesC, CondCodesV, condCode);
+        if (_iex_csel_eq) {
             Dest64 = Op164;
         } else {
             Dest64 = %(altVal)s;
         }
+        iex::m006_csel(xc->pcState().instAddr(), _iex_csel_eq, Op164, Op264,
+                       Dest64, Dest64);
     '''
     buildDataXCondSelInst("csel", condSelCode % {"altVal" : "Op264"})
     buildDataXCondSelInst("csinc", condSelCode % {"altVal" : "Op264 + 1"})

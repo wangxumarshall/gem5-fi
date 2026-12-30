@@ -40,6 +40,7 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include "cpu/o3/MMUPropagation/MMUPropagation.hh"
 #include "cpu/o3/fetch.hh"
 
 #include <algorithm>
@@ -53,8 +54,14 @@
 #include "cpu/base.hh"
 #include "cpu/exetrace.hh"
 #include "cpu/nop_static_inst.hh"
+#include "cpu/o3/CHAOSDecode/CHAOSDecode.hh"  // W6 full def for maybeCorruptEncoding
+#include "cpu/o3/CHAOSBPU/CHAOSBPUFI.hh"  // BPU fetch-consumption observation
+#include "cpu/o3/CHAOSIDU/CHAOSIDUFI.hh"  // IDU 5-model injector
+#include "cpu/o3/CHAOSDecode/CHAOSDecode.hh"  // W6 full def for maybeCorruptEncoding
+#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-2 observer (observeFetchConsume)
 #include "cpu/o3/cpu.hh"
 #include "cpu/o3/dyn_inst.hh"
+#include "cpu/o3/ifu_fault.hh"
 #include "cpu/o3/limits.hh"
 #include "debug/Activity.hh"
 #include "debug/Drain.hh"
@@ -305,6 +312,7 @@ Fetch::clearStates(ThreadID tid)
     stalls[tid].drain = false;
     fetchBufferPC[tid] = 0;
     fetchBufferValid[tid] = false;
+    fetchBufferTxnId[tid] = 0;
     fetchQueue[tid].clear();
 
     // TODO not sure what to do with priorityList for now
@@ -342,6 +350,7 @@ Fetch::resetStage()
 
         fetchBufferPC[tid] = 0;
         fetchBufferValid[tid] = false;
+        fetchBufferTxnId[tid] = 0;
 
         fetchQueue[tid].clear();
 
@@ -369,8 +378,27 @@ Fetch::processCacheCompletion(PacketPtr pkt)
         return;
     }
 
+    ifu::M002Token m002 = ifu::m002BeforeFill(
+        tid, fetchBufferPC[tid], pkt->getConstPtr<uint8_t>(),
+        fetchBuffer[tid],
+        static_cast<uint64_t>(pkt->req->requestorId()),
+        pkt->req->getVaddr(), pkt->req->getPaddr());
     memcpy(fetchBuffer[tid], pkt->getConstPtr<uint8_t>(), fetchBufferSize);
+    ifu::m002AfterFill(tid, m002, fetchBuffer[tid]);
     fetchBufferValid[tid] = true;
+    ifu::noteAcceptedSegment(tid, fetchBufferPC[tid], fetchBuffer[tid]);
+
+    // [W5X3-OBS-0202c] Real IFU response: the instruction line reached the
+    // fetch unit. Emit the MMU-side ifu_response only when this line belongs
+    // to the faulted fetch transaction (fetchBufferTxnId != 0), distinct from
+    // the synthetic Execute lsu_request. Some fetch paths (e.g. a readIcache
+    // reply that is NOT the awaited recvTimingResp line) are intentionally
+    // not tagged.
+    if (fetchBufferTxnId[tid] && MMUPropagation::instance()) {
+        MMUPropagation::instance()->mmuNoteIfuResponse(fetchBufferTxnId[tid],
+                                                  pkt->req->getVaddr(),
+                                                  pkt->req->getPaddr());
+    }
 
     // Wake up the CPU (if it went to sleep and was waiting on
     // this completion event).
@@ -566,6 +594,11 @@ Fetch::fetchCacheLine(Addr vaddr, ThreadID tid, Addr pc)
 
     memReq[tid] = mem_req;
 
+    // BPU fetch-consumption observation (real fetch request).
+    if (auto *fi = gem5::branch_prediction::chaosBpuFi()) {
+        fi->observeFetchRequest(tid, fetchBufferBlockPC, pc);
+    }
+
     // Initiate translation of the icache block
     fetchStatus[tid] = ItlbWait;
     FetchTranslation *trans = new FetchTranslation(this);
@@ -613,6 +646,12 @@ Fetch::finishTranslation(const Fault &fault, const RequestPtr &mem_req)
 
         fetchBufferPC[tid] = fetchBufferBlockPC;
         fetchBufferValid[tid] = false;
+        // [W5X3-OBS-0202c] Recover the open MMU fetch-translation id for this
+        // exact Request (registered by mmuNoteLsuRequest) so the DynInsts
+        // built from this line can be bound to the faulted fetch transaction.
+        fetchBufferTxnId[tid] =
+            MMUPropagation::instance() ? MMUPropagation::instance()->mmuTakeFetchTxn(
+                                        mem_req) : 0;
         DPRINTF(Fetch, "Fetch: Doing instruction read.\n");
 
         fetchStats.cacheLines++;
@@ -703,7 +742,7 @@ Fetch::squashFromCommit(const PCStateBase &new_pc, const InstSeqNum seq_num,
     doSquash(new_pc, squashInst, tid);
 
     // Tell the CPU to remove any instructions that are not in the ROB.
-    cpu->removeInstsNotInROB(tid);
+    cpu->removeInstsNotInROB(tid, seq_num);
 }
 
 void
@@ -712,6 +751,12 @@ Fetch::doSquash(const PCStateBase &new_pc, const DynInstPtr squashInst,
 {
     DPRINTF(Fetch, "[tid:%i] Squashing, setting PC to: %s.\n",
             tid, new_pc);
+
+    // BPU fetch-consumption observation (real fetch squash / redirect).
+    if (auto *fi = gem5::branch_prediction::chaosBpuFi()) {
+        Addr squashPC = squashInst ? squashInst->pcState().instAddr() : 0;
+        fi->observeFetchSquash(tid, new_pc.instAddr(), squashPC);
+    }
 
     set(pc[tid], new_pc);
     fetchOffset[tid] = 0;
@@ -746,6 +791,7 @@ Fetch::doSquash(const PCStateBase &new_pc, const DynInstPtr squashInst,
     fetchStatus[tid] = Squashing;
 
     // Empty fetch queue
+    ifu::noteFetchSquash(tid);
     fetchQueue[tid].clear();
 
     // microops are being squashed, it is not known wheather the
@@ -884,19 +930,27 @@ Fetch::tick()
     std::advance(tid_itr,
             rng->random<uint8_t>(0, activeThreads->size() - 1));
 
-    while (available_insts != 0 && insts_to_decode < decodeWidth) {
+    bool held_out = false;
+    while (available_insts != 0 && insts_to_decode < decodeWidth &&
+           !held_out) {
         ThreadID tid = *tid_itr;
         if (!stalls[tid].decode && !fetchQueue[tid].empty()) {
             const auto& inst = fetchQueue[tid].front();
-            toDecode->insts[toDecode->size++] = inst;
-            DPRINTF(Fetch, "[tid:%i] [sn:%llu] Sending instruction to decode "
-                    "from fetch queue. Fetch queue size: %i.\n",
-                    tid, inst->seqNum, fetchQueue[tid].size());
+            if (!ifu::m004HeadGate(tid, inst.get(),
+                    cpu->clockEdge(Cycles(2)), fetchQueue[tid].size(),
+                    true)) {
+                held_out = true;
+            } else {
+                toDecode->insts[toDecode->size++] = inst;
+                DPRINTF(Fetch, "[tid:%i] [sn:%llu] Sending instruction to "
+                        "decode from fetch queue. Fetch queue size: %i.\n",
+                        tid, inst->seqNum, fetchQueue[tid].size());
 
-            wroteToTimeBuffer = true;
-            fetchQueue[tid].pop_front();
-            insts_to_decode++;
-            available_insts--;
+                wroteToTimeBuffer = true;
+                fetchQueue[tid].pop_front();
+                insts_to_decode++;
+                available_insts--;
+            }
         }
 
         tid_itr++;
@@ -933,6 +987,14 @@ Fetch::checkSignalsAndUpdate(ThreadID tid)
     if (fromCommit->commitInfo[tid].squash) {
         DPRINTF(Fetch, "[tid:%i] Squashing from commit with PC = %s\n", tid,
                 *fromCommit->commitInfo[tid].pc);
+
+        // ROB-M004 (round-2 observer): read-only record of the PCState Fetch
+        // actually consumes from the Commit recovery (vs Commit's publish).
+        if (cpu->chaosROBFault) {
+            cpu->chaosROBFault->observeFetchConsume(
+                tid, *fromCommit->commitInfo[tid].pc,
+                fromCommit->commitInfo[tid].doneSeqNum);
+        }
 
         squashFromCommit(*fromCommit->commitInfo[tid].pc,
                          fromCommit->commitInfo[tid].doneSeqNum,
@@ -1020,6 +1082,15 @@ Fetch::buildInst(ThreadID tid, StaticInstPtr staticInst,
 
     instruction->setThreadState(cpu->thread[tid]);
 
+    // [W5X3-OBS-0202c] Bind this decoded DynInst to the faulted fetch
+    // transaction (if the line it was built from belongs to one). The
+    // existing commit/squash hooks then fault-tag the instruction's
+    // retirement. One registration per instruction of the ONE faulted line.
+    if (MMUPropagation::instance() && fetchBufferTxnId[tid]) {
+        MMUPropagation::instance()->mmuRegisterFetchSeq(fetchBufferTxnId[tid],
+                                                   seq, this_pc.instAddr());
+    }
+
     DPRINTF(Fetch, "[tid:%i] Instruction PC %s created [sn:%lli].\n",
             tid, this_pc, seq);
 
@@ -1038,6 +1109,11 @@ Fetch::buildInst(ThreadID tid, StaticInstPtr staticInst,
 
     // Add instruction to the CPU's list of instructions.
     instruction->setInstListIt(cpu->addInst(instruction));
+
+    // BPU fetch-consumption observation (real dynamic instruction creation).
+    if (auto *fi = gem5::branch_prediction::chaosBpuFi()) {
+        fi->observeFetchInst(tid, seq, this_pc.instAddr(), next_pc.instAddr());
+    }
 
     // Write the instruction to the first slot in the queue
     // that heads to decode.
@@ -1227,8 +1303,28 @@ Fetch::fetch(bool &status_change)
                 break;
             }
 
+            unsigned src_off = blkOffset * instSize;
+            unsigned target_off =
+                static_cast<unsigned>(this_pc.instAddr() - fetchBufferPC[tid]);
+            unsigned donor_off = static_cast<unsigned>(
+                ifu::m003DonorOffset(fetchBufferPC[tid]));
+            ifu::M003Token m3 = ifu::m003Select(
+                tid, this_pc.instAddr(), fetchBufferPC[tid],
+                fetchBuffer[tid], blkOffset, instSize, target_off,
+                donor_off);
+            if (m3.substituted)
+                src_off = m3.donor_offset;
             memcpy(dec_ptr->moreBytesPtr(),
-                    fetchBuffer[tid] + blkOffset * instSize, instSize);
+                    fetchBuffer[tid] + src_off, instSize);
+            {
+                const uint8_t *wb = fetchBuffer[tid] + src_off;
+                uint32_t dw = static_cast<uint32_t>(wb[0]) |
+                    (static_cast<uint32_t>(wb[1]) << 8) |
+                    (static_cast<uint32_t>(wb[2]) << 16) |
+                    (static_cast<uint32_t>(wb[3]) << 24);
+                ifu::noteDecoderWord(tid, this_pc.instAddr(),
+                        fetchBufferPC[tid], dw, src_off, m3);
+            }
             decoder[tid]->moreBytes(this_pc, fetchAddr);
 
             if (dec_ptr->needMoreBytes()) {
@@ -1244,6 +1340,32 @@ Fetch::fetch(bool &status_change)
             if (!(curMacroop || inRom)) {
                 if (dec_ptr->instReady()) {
                     staticInst = dec_ptr->decode(this_pc);
+
+                    // CHAOS W6 (D01-D07, ooo 04-design-matrix Int
+                    // Decode): decode-output encoding corruption. The
+                    // injector flips bits of the raw A64 encoding and
+                    // re-decodes (ArmISA::Decoder::decodeChaos, cache-
+                    // bypassing); we only rebind this LOCAL staticInst so
+                    // the macroop/pcOffset bookkeeping below applies to
+                    // the replacement naturally. nullptr = no injection
+                    // (idle path: the null check is the only cost).
+                    if (cpu->chaosDecode) {
+                        StaticInstPtr chaos_repl =
+                            cpu->chaosDecode->maybeCorruptEncoding(
+                                staticInst, decoder[tid], this_pc.instAddr());
+                        if (chaos_repl)
+                            staticInst = chaos_repl;
+                    }
+
+                    // CHAOS IDU (M001-M003, M005): directed single-shot
+                    // decode-product mutation on a PRIVATE object.
+                    if (cpu->chaosIDU) {
+                        StaticInstPtr idu_repl =
+                            cpu->chaosIDU->maybeInject(
+                                staticInst, decoder[tid], this_pc.instAddr());
+                        if (idu_repl)
+                            staticInst = idu_repl;
+                    }
 
                     // Increment stat of fetched instructions.
                     cpu->fetchStats[tid]->numInsts++;
@@ -1276,6 +1398,21 @@ Fetch::fetch(bool &status_change)
             DynInstPtr instruction = buildInst(
                     tid, staticInst, curMacroop, this_pc, *next_pc, true);
 
+            /* gem5-fi FIX-B (sn join): read-only — when the decode
+               injector just replaced this StaticInst (its injection log
+               line is deferred), record the wrapping DynInst's seqNum so
+               the line can carry sn= (the DynInst does not exist at
+               decode time; buildInst runs in this same iteration).
+               nullptr injector = zero cost. */
+            if (cpu->chaosDecode)
+                cpu->chaosDecode->noteBuildInst(instruction.get());
+            ifu::noteBuildInst(instruction.get());
+
+            // CHAOS IDU: join the real DynInst seqNum to the injection and
+            // enumerate macroop microops.
+            if (cpu->chaosIDU)
+                cpu->chaosIDU->noteBuildInst(instruction.get());
+
             ppFetch->notify(instruction);
             numInst++;
 
@@ -1289,6 +1426,21 @@ Fetch::fetch(bool &status_change)
 
             // Get the next PC from the BAC stage.
             predictedBranch |= bac->updatePC(instruction, *next_pc, curFT);
+
+            {
+                bool victim_younger = false;
+                for (const auto &q : fetchQueue[tid]) {
+                    if (q->seqNum > instruction->seqNum &&
+                        q->pcState().instAddr() ==
+                            this_pc.instAddr() + 4) {
+                        victim_younger = true;
+                        break;
+                    }
+                }
+                ifu::m001MaybeSkip(tid, instruction.get(),
+                        this_pc.instAddr(), *next_pc, victim_younger,
+                        fetchQueue[tid].size());
+            }
 
             if (instruction->isControl()) {
                 cpu->fetchStats[tid]->numBranches++;

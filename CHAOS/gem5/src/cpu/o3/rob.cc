@@ -43,8 +43,12 @@
 #include <list>
 
 #include "base/logging.hh"
+#include "cpu/o3/CHAOSIDU/CHAOSIDUFI.hh"  // IDU squash observation
+#include "cpu/o3/CHAOSCommitTrace/CHAOSCommitTrace.hh"  // FIX-B squash obs
+#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"  // round-2 observer (observeSquashCutoff)
 #include "cpu/o3/dyn_inst.hh"
 #include "cpu/o3/limits.hh"
+#include "mem/cache/cache_fi.hh"
 #include "debug/Fetch.hh"
 #include "debug/ROB.hh"
 #include "params/BaseO3CPU.hh"
@@ -224,6 +228,15 @@ ROB::insertInst(const DynInstPtr &inst)
 
     DPRINTF(ROB, "[tid:%i] Now has %d instructions.\n", tid,
             threadEntries[tid]);
+
+    // W5.1-W5.3 CHAOSROB (ooo 04-design-matrix D25-D31, Int Dispatch/ROB):
+    // the ROB-entry WRITE-path hook — the fault lands in the entry's
+    // PC / dest-register-id field as the entry is written into the ROB
+    // (the TC'23 site, before the instruction completes). The legacy
+    // entry_bitflip/exc_suppress modes return immediately here (they live
+    // on the retireHead hook below). nullptr = no injection (zero
+    // regression).
+    if (chaosROB) chaosROB->maybeCorruptEntry(tid, inst);
 }
 
 void
@@ -248,6 +261,11 @@ ROB::retireHead(ThreadID tid)
     --numInstsInROB;
     --threadEntries[tid];
 
+    // §2.3 CHAOSROB: pre-retire hook on the head inst (D=0). exc_suppress
+    // clears a pending fault (DUE swallowed); entry_bitflip flips a field.
+    // nullptr = no injection (zero regression).
+    if (chaosROB) chaosROB->maybeCorrupt(tid, head_inst);
+
     head_inst->clearInROB();
     head_inst->setCommitted();
 
@@ -258,6 +276,17 @@ ROB::retireHead(ThreadID tid)
     // retired is the only instruction in the ROB; otherwise the tail
     // iterator will become invalidated.
     cpu->removeFrontInst(head_inst);
+}
+
+// §2.3 CHAOSROB: the entry D slots from the head (D=0 = head).
+DynInstPtr
+ROB::getEntryAtDistance(ThreadID tid, int D)
+{
+    if (D < 0 || instList[tid].empty()) return nullptr;
+    auto it = instList[tid].begin();
+    for (int i = 0; i < D && it != instList[tid].end(); i++) ++it;
+    if (it == instList[tid].end()) return nullptr;
+    return *it;
 }
 
 bool
@@ -303,6 +332,13 @@ ROB::doSquash(ThreadID tid)
     DPRINTF(ROB, "[tid:%i] Squashing instructions until [sn:%llu].\n",
             tid, squashedSeqNum[tid]);
 
+    // ROB-M005 (round-2 observer): read-only record of the ROB's squash
+    // cutoff (the runtime parameter each recovery consumer uses).
+    if (cpu->chaosROBFault) {
+        cpu->chaosROBFault->observeSquashCutoff("rob", tid,
+                                                squashedSeqNum[tid]);
+    }
+
     assert(squashIt[tid] != instList[tid].end());
 
     if ((*squashIt[tid])->seqNum < squashedSeqNum[tid]) {
@@ -343,6 +379,16 @@ ROB::doSquash(ThreadID tid)
         (*squashIt[tid])->setSquashed();
 
         (*squashIt[tid])->setCanCommit();
+
+        /* gem5-fi FIX-B (L3 squash observation): read-only v2-ctrace hook —
+           emits one '# squash' event line per squashed instruction
+           (sn + tick + src triples) so tools/ooo_l3.py can see consumers
+           that died on the squash path. nullptr = no v2 tracer = zero
+           cost. All squash origins (trap/TC/squashAfter/mispredict)
+           converge on this loop via ROB::squash. */
+        if (cpu->chaosCommitTraceV2)
+            cpu->chaosCommitTraceV2->traceSquash((*squashIt[tid]).get());
+        cacheFiNoteInstSquash((*squashIt[tid]).get());
 
 
         if (squashIt[tid] == instList[tid].begin()) {
@@ -453,6 +499,11 @@ ROB::updateTail()
 void
 ROB::squash(InstSeqNum squash_num, ThreadID tid)
 {
+    // CHAOS IDU: record if the injected target lies above the squash
+    // boundary and never retired.
+    if (cpu->chaosIDU)
+        cpu->chaosIDU->noteRobSquash(squash_num);
+
     if (isEmpty(tid)) {
         DPRINTF(ROB, "Does not need to squash due to being empty "
                 "[sn:%llu]\n",

@@ -259,18 +259,13 @@ SyscallReturn dupFunc(SyscallDesc *desc, ThreadContext *tc,
 SyscallReturn dup2Func(SyscallDesc *desc, ThreadContext *tc,
                        int old_tgt_fd, int new_tgt_fd);
 
-/// Target dup3() handler (aarch64 dup2: dup3 with flags).
-SyscallReturn dup3Func(SyscallDesc *desc, ThreadContext *tc,
-                       int old_tgt_fd, int new_tgt_fd, int flags);
-
 /// Target fcntl() handler.
 SyscallReturn fcntlFunc(SyscallDesc *desc, ThreadContext *tc,
                         int tgt_fd, int cmd, guest_abi::VarArgs<int> varargs);
 
 /// Target fcntl64() handler.
 SyscallReturn fcntl64Func(SyscallDesc *desc, ThreadContext *tc,
-                          int tgt_fd, int cmd,
-                          guest_abi::VarArgs<int> varargs);
+                          int tgt_fd, int cmd);
 
 /// Target pipe() handler.
 SyscallReturn pipeFunc(SyscallDesc *desc, ThreadContext *tc, VPtr<> tgt_addr);
@@ -2085,6 +2080,12 @@ mmapFunc(SyscallDesc *desc, ThreadContext *tc,
 
     length = roundUp(length, page_bytes);
 
+    // [R6-S-REPAIR2 2026-10-30] A corrupted length/hint must not overflow
+    // the address space. Real Linux fails such a mapping with ENOMEM; the
+    // old path wrapped start+length and tripped VMA::sanityCheck.
+    if (start && length > MaxAddr - start)
+        return -ENOMEM;
+
     int sim_fd = -1;
     if (!(tgt_flags & OS::TGT_MAP_ANONYMOUS)) {
         std::shared_ptr<FDEntry> fdep = (*p->fds)[tgt_fd];
@@ -2140,6 +2141,11 @@ mmapFunc(SyscallDesc *desc, ThreadContext *tc,
             * Extend global mmap region to give us some room for the app.
             */
             start = p->memState->extendMmap(length);
+            // [R6-S-REPAIR2] extendMmap returns 0 when the requested length
+            // cannot fit; report the guest-visible ENOMEM instead of
+            // constructing a wrapped AddrRange.
+            if (!start || length > MaxAddr - start)
+                return -ENOMEM;
         }
     }
 
@@ -2295,14 +2301,6 @@ prlimitFunc(SyscallDesc *desc, ThreadContext *tc,
           case OS::TGT_RLIMIT_DATA:
             // max data segment size in bytes: make up a number
             rlp->rlim_cur = rlp->rlim_max = 256*1024*1024;
-            rlp->rlim_cur = htog(rlp->rlim_cur, bo);
-            rlp->rlim_max = htog(rlp->rlim_max, bo);
-            break;
-          case OS::TGT_RLIMIT_NOFILE:
-            // max number of open files: make up a number (typical host
-            // soft limit). Callers that ask for more get the existing
-            // "ignoring new rlimit" pretend-success above.
-            rlp->rlim_cur = rlp->rlim_max = 1024;
             rlp->rlim_cur = htog(rlp->rlim_cur, bo);
             rlp->rlim_max = htog(rlp->rlim_max, bo);
             break;

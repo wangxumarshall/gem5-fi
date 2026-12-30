@@ -2,95 +2,84 @@
 #define __CPU_O3_CHAOS_FPU_HH__
 
 #include <random>
-#include <memory>
 #include <string>
-#include "base/output.hh"
-#include "base/statistics.hh"
-#include "base/types.hh"
-#include "cpu/reg_class.hh"  // PhysRegIdPtr, RegClassType (v2 writeback hook)
+
 #include "params/CHAOSFPU.hh"
 #include "sim/sim_object.hh"
-#include "sim/eventq.hh"
+#include "base/output.hh"
+#include "base/types.hh"
+#include "cpu/base.hh"
+#include "cpu/o3/dyn_inst_ptr.hh"
+
+namespace gem5 { namespace o3 { class CPU; } }
+namespace gem5 { namespace o3 { class DynInst; } }
 
 namespace gem5
 {
-namespace o3 { class CPU; }
-class PhysRegId;
 
-// CHAOSFPU — FSU writeback-path injector (plan §5.6, S8-2).
-// Primary hook (v2): maybeCorruptWriteback — called from
-// DynInst::setRegOperand BEFORE the value reaches the PhysReg + result
-// queue (the true FSU result corruption point). The injector self-attaches
-// via cpu->setChaosFPUHook in its constructor. Filters FP-class dests
-// (FloatRegClass scalar FP / VecRegClass SIMD FP).
-// Legacy hook (v1, kept for compat): the ROB-head attackEvent sampling
-// (corruptResultRegVal) — reaches the head DynInst via cpu->robAccess();
-// on gemm_double this hit "result already popped" 5089/5089 times, so the
-// writeback hook is the reliable path.
 class CHAOSFPU : public SimObject
 {
   public:
     CHAOSFPU(const CHAOSFPUParams &p);
     ~CHAOSFPU();
-    void startup() override;
 
-    // §5.6 writeback-path hook (v2): called from DynInst::setRegOperand
-    // with the dest physReg and the ABOUT-TO-BE-WRITTEN value. Applies the
-    // fault IN PLACE (val ^= mask) when: dest is FP-class (Float/Vec),
-    // inside [firstClock, lastClock], under maxFaults, and the per-write
-    // Bernoulli draw fires. Hot path: one pointer check at the call site.
-    void maybeCorruptWriteback(const PhysRegIdPtr &reg, RegVal &val);
+    void startup() override;  // self-attach to CPU.chaosFPU
 
-    // Blob overload (const void* setRegOperand — vector/FP results written
-    // as byte blobs). XORs the mask into the first 8 bytes in place.
-    void maybeCorruptWritebackBlob(const PhysRegIdPtr &reg, const void *val);
-
-    // §5.6 source-read hooks: an FP SOURCE operand is corrupted at the
-    // moment the consumer reads it. This is the reliable corruption point
-    // for back-to-back dependency chains (fmadd d0 -> fmadd d0): the value
-    // flows through the bypass network and the PRF cell is never re-read,
-    // so cell injection (CHAOSPhysReg) is defeated by forwarding — but the
-    // read hook sees EVERY consumption. Same gates as the writeback hook.
-    void maybeCorruptRead(const PhysRegIdPtr &reg, RegVal &val);
-    void maybeCorruptReadBlob(const PhysRegIdPtr &reg, void *val);
-
-    // shared corruption logger for the v2/v3 hooks
-    void logCorruption(const char *site, const PhysRegIdPtr &reg,
-                       RegClassType cls, uint64_t old, uint64_t neu,
-                       uint64_t mask);
+    // Called from DynInst::execute() AFTER staticInst->execute(). Filters by
+    // opClass (FloatAdd/FloatMult/FloatMultAcc + SimdFloat*); XORs the FP
+    // result blob. Returns true if an injection happened.
+    bool maybeCorrupt(o3::DynInst *dyn_inst);
 
   private:
-    enum class BitSeg { All, Low, Mid, High, Sign, Exp, Mantissa };
-    static BitSeg stringToBitSeg(const std::string &s);
-
-    o3::CPU *cpu;
-    float probability;
+    BaseCPU *cpu;
+    double probability;
+    uint64_t first_clock, last_clock;
     uint64_t fault_mask;
-    int num_bits_to_change;
-    BitSeg bit_seg;
-    Cycles first_clock, last_clock;
-    uint64_t max_faults, faults_injected_count;
+    uint64_t max_faults;
+    uint64_t faults_injected_count = 0;
     uint64_t rng_seed;
     bool write_log;
-    std::string semantic_role;
+    // Sampling-bias fix (findings.md Phase 2.2/3.0, same as CHAOSL1DForward
+    // 7387649): skip a geometric(p=0.1) number of eligible events before
+    // the first injection, so maxFaults=1 lands on a seed-dependent event
+    // instead of always the first eligible one (same dynamic instruction
+    // every rep on a deterministic stream).
+    uint64_t events_to_skip = 0;
+    // v1.1 Phase 8.2 uniform sampling (design doc §1.7 rule 4): the
+    // geometric(p=0.1) skip has mean 10 / P(skip<=30)~=96% — the single
+    // fault lands in the FIRST ~30 eligible events for nearly every rep.
+    // The driver (campaign.py) dry-runs countOnlyMode to learn N_eligible,
+    // then passes a FIXED uniform skip (chaosPickSkip(seed, N_eligible),
+    // chaos_event_sample.hh) via eventsToSkip. Sentinel
+    // UINT64_MAX (= param default -1) keeps the legacy geometric draw.
+    bool fixed_skip_mode = false;
+    bool count_only = false;         // consume + count, never corrupt
+    uint64_t eligible_count = 0;     // CHAOS_ELIGIBLE_COUNT=<n> at teardown
+
+    // v1.1 Phase 9 patch 1a mode 1 — bitseg field (empty = uniform).
+    std::string bitseg;
+    // mode 2 — fma_intermediate weighted proxy (E3).
+    bool fma_weighted = false;
+    // mode 3 — recurring_result_stuck: same fixed mask every event.
+    bool recurring_stuck = false;
+    uint64_t recurring_mask = 0;      // drawn once on the first event
+    bool recurring_mask_drawn = false;
+    // mode 4 — rounding_sub: one-ULP opposite-neighbor nudge.
+    bool rounding_sub = false;
+    // mode 5 — f3_data_dependent: exponent-window gate.
+    bool f3_dependent = false;
+    int exp_lo = -1, exp_hi = -1;
+    // mode 6 — fpsr_suppress: logged count of cleared-flag events.
+    bool fpsr_suppress = false;
+    uint64_t suppressed_count = 0;
+
     std::mt19937 rng;
     std::random_device rd;
-    std::geometric_distribution<unsigned> inter_fault_cycles_dist;
-    OutputStream *log_stream;
-    EventFunctionWrapper attackEvent;
-    void scheduleAttackEvent(Cycles delay);
-    void attackCheck();
-    void processFault(ThreadID tid);
-    uint64_t genMask();
-    void writeLog(ThreadID tid, uint64_t mask, int bit_seg_lo, int bit_seg_hi);
-    struct Stats : public statistics::Group {
-        statistics::Scalar numFaultsInjected;
-        statistics::Scalar numFpResultCorrupted;
-        statistics::Scalar numSkippedNonFp;
-        statistics::Scalar numResultPopped;  // FP head but instResult already popped (writeback done)
-        Stats(statistics::Group *parent);
-    };
-    std::unique_ptr<Stats> stats;
+    OutputStream *log_stream = nullptr;
+
+    bool inWindow();
 };
+
 } // namespace gem5
-#endif
+
+#endif // __CPU_O3_CHAOS_FPU_HH__

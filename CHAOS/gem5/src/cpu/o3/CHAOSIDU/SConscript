@@ -1,0 +1,6 @@
+# -*- mode:python -*-
+# CHAOSIDUFI — O3 IDU (decode unit) deterministic fault injector.
+Import('*')
+SimObject('CHAOSIDUFI.py', sim_objects=['CHAOSIDUFI'], enums=[])
+Source('CHAOSIDUFI.cc')
+DebugFlag('CHAOSIDUFI')

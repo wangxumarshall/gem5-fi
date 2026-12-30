@@ -59,8 +59,6 @@ namespace gem5
 {
 
 struct BaseO3CPUParams;
-// Forward declaration: CHAOSROB spec_leak hooks doSquash's freelist return.
-class CHAOSROB;
 
 namespace o3
 {
@@ -85,14 +83,6 @@ class Rename
     // using a deque instead of a queue. (Most other stages use a
     // queue)
     typedef std::deque<DynInstPtr> InstQueue;
-
-    /** CHAOSROB spec_leak hook (S6-4): set by the injector's constructor.
-     *  When non-null, doSquash asks maybeDelayFree() before pushing a
-     *  squashed inst's dest physReg into freeingInProgress — returning
-     *  true SKIPS the freelist return (retains the wrong-path PRF write,
-     *  method1's speculative-state-leak signature). */
-    class gem5::CHAOSROB *chaosRob = nullptr;
-    void setChaosRob(gem5::CHAOSROB *p) { chaosRob = p; }
 
   public:
     /** Overall rename status. Used to determine if the CPU can
@@ -137,6 +127,22 @@ class Rename
   public:
     /** Rename constructor. */
     Rename(CPU *_cpu, const BaseO3CPUParams &params);
+
+    // RNU clean-start accessors (read/write used only when RNU_MODEL is set).
+    CPU *rnuiCpu() const { return cpu; }
+    UnifiedRenameMap *rnuiRenameMap(ThreadID tid) { return renameMap[tid]; }
+    UnifiedFreeList *rnuiFreeList() { return freeList; }
+    Scoreboard *rnuiScoreboard() { return scoreboard; }
+    unsigned
+    rnuiHistoryRefCount(ThreadID tid, PhysRegIdPtr r, InstSeqNum skip) const
+    {
+        unsigned n = 0;
+        for (const auto &h : historyBuffer[tid]) {
+            if (h.instSeqNum != skip &&
+                (h.prevPhysReg == r || h.newPhysReg == r)) ++n;
+        }
+        return n;
+    }
 
     /** Returns the name of rename. */
     std::string name() const;

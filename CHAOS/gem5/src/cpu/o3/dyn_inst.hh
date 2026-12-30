@@ -47,6 +47,7 @@
 #include <deque>
 #include <list>
 #include <string>
+#include <vector>
 
 #include "base/refcnt.hh"
 #include "base/trace.hh"
@@ -57,20 +58,11 @@
 #include "cpu/inst_seq.hh"
 #include "cpu/o3/cpu.hh"
 #include "cpu/o3/dyn_inst_ptr.hh"
+#include "cpu/o3/rnu_fi.hh"
+#include "mem/cache/cache_fi.hh"
+#include "cpu/o3/iex_fault.hh"
 #include "cpu/o3/lsq_unit.hh"
-#include "cpu/o3/CHAOSFPU/CHAOSFPU.hh"  // §5.6 v2 FSU writeback hook (setRegOperand)
-
-namespace gem5 {
-// Harpocrates FU fault injectors (harp plan Tasks 5.2/5.3) — oracles used
-// in setRegOperand below. CHAOSFUPerm: execution-level permanent XOR mask.
-// CHAOSGateFU: synthetic gate-level netlist stuck-at (source operands are
-// read from the issuing instruction via renamedSrcIdx).
-extern bool fu_perm_enabled;
-uint64_t fu_perm_mask_for(int op_class);
-uint64_t fu_perm_mask_for_blob(int op_class);
-extern bool gatefu_enabled;
-bool gatefu_evaluate(int op_class, o3::DynInst *inst, uint64_t &result);
-} // namespace gem5
+#include "cpu/o3/rfwb.hh"
 #include "cpu/op_class.hh"
 #include "cpu/reg_class.hh"
 #include "cpu/static_inst.hh"
@@ -361,8 +353,17 @@ class DynInst : public ExecContext, public RefCounted
     /** Pointer to the data for the memory access. */
     uint8_t *memData = nullptr;
 
+    /** RF/WB M002 per-DynInst vector write shadow. */
+    std::vector<uint8_t> rfwbVecShadow;
+    bool rfwbVecShadowActive = false;
+
     /** Load queue index. */
     ssize_t lqIdx = -1;
+    /** gem5-fi v3.2.1: real execution/replay/entry-generation identity. */
+    uint64_t executionAttemptId = 0;
+    uint64_t replayGeneration = 0;
+    uint64_t lqEntryGeneration = 0;
+    uint64_t sqEntryGeneration = 0;
     typename LSQUnit::LQIterator lqIt;
 
     /** Store queue index. */
@@ -714,21 +715,6 @@ class DynInst : public ExecContext, public RefCounted
     /** Return the size of the instResult queue. */
     uint8_t resultSize() { return instResult.size(); }
 
-    /** CHAOSFPU/CHAOSExec (S8): corrupt the FRONT result's RegVal by XOR-ing
-     *  a mask. Used by writeback-path injectors to flip a just-produced
-     *  result before it's written back to the PhysReg (the FSU/ALU data
-     *  path, distinct from corrupting the PhysReg cell itself). No-op if
-     *  the result is a blob (vector) or the queue is empty. Returns true
-     *  if the front RegVal was corrupted. */
-    bool
-    corruptResultRegVal(RegVal mask)
-    {
-        if (instResult.empty()) return false;
-        // Use the public corruptRegVal (InstResult::corruptRegVal) — returns
-        // false if the front is a blob (vector), true if RegVal XOR'd.
-        return const_cast<InstResult&>(instResult.front()).corruptRegVal(mask);
-    }
-
     /** Pops a result off the instResult queue.
      * If the result stack is empty, return the default value.
      * */
@@ -741,6 +727,42 @@ class DynInst : public ExecContext, public RefCounted
             return t;
         }
         return dflt;
+    }
+
+    /** §2.12 CHAOSExec: XOR the FRONT InstResult's scalar value by mask
+     *  (in-place, no pop). Returns true if a scalar integer result was
+     *  corrupted; false for blob/FP/vector or empty queue. */
+    bool
+    corruptFrontResult(RegVal xor_mask)
+    {
+        if (instResult.empty()) return false;
+        InstResult &front = const_cast<InstResult&>(instResult.front());
+        return front.corrupt(xor_mask);
+    }
+
+    /** v1.1 Phase 8.2: NON-MUTATING check — would corruptFrontResult /
+     *  corruptFrontResultBlob succeed on the front result? Used by the
+     *  injectors' countOnlyMode so the counted eligible stream is the SAME
+     *  stream the corruption path can actually land on (an opClass-eligible
+     *  event with an empty InstResult consumes a skip but can never take
+     *  the fault — counting it would skew the uniform draw). InstResult's
+     *  valid() is private; resultSize()>0 is the public proxy (both
+     *  corruptFrontResult* early-return on an empty queue, and an
+     *  emplaced result always carries a reg class). */
+    bool
+    hasCorruptibleResult() const
+    {
+        return !instResult.empty();
+    }
+
+    /** §2.6 CHAOSFPU: XOR the FRONT InstResult's blob (FP/vector) bytes by
+     *  mask (in-place, no pop). Returns true if a blob result was corrupted. */
+    bool
+    corruptFrontResultBlob(uint64_t xor_mask)
+    {
+        if (instResult.empty()) return false;
+        InstResult &front = const_cast<InstResult&>(instResult.front());
+        return front.corruptBlob(xor_mask);
     }
 
     /** Pushes a result onto the instResult queue. */
@@ -1193,14 +1215,9 @@ class DynInst : public ExecContext, public RefCounted
         if (reg->is(InvalidRegClass))
             return 0;
         RegVal val = cpu->getReg(reg, threadNumber);
-        // §5.6 CHAOSFPU source-read hook: an FP source read on the FSU
-        // consumption path. The injector filters FP classes + gates; a hit
-        // corrupts the value the inst actually consumes (this is the ONLY
-        // reliable corruption point for back-to-back dependency chains —
-        // PRF cell injection is defeated by operand forwarding).
-        if (cpu->chaosFPUHook) {
-            cpu->chaosFPUHook->maybeCorruptRead(reg, val);
-        }
+        RNUI::onSrcRead(this, idx, reg, val);
+        val = RFWB::onScalarRead(this, idx, reg, val);
+        cacheFiNoteSrcRead(this, idx, val);
         return val;
     }
 
@@ -1211,16 +1228,17 @@ class DynInst : public ExecContext, public RefCounted
         if (reg->is(InvalidRegClass))
             return;
         cpu->getReg(reg, val, threadNumber);
-        // §5.6 CHAOSFPU source-read hook (blob overload, vector FP).
-        if (cpu->chaosFPUHook) {
-            cpu->chaosFPUHook->maybeCorruptReadBlob(reg, val);
-        }
+        if (reg->classValue() == VecRegClass)
+            RFWB::onVectorRead(this, idx, reg, val);
     }
 
     void *
     getWritableRegOperand(const StaticInst *si, int idx) override
     {
-        return cpu->getWritableReg(renamedDestIdx(idx), threadNumber);
+        const PhysRegIdPtr reg = renamedDestIdx(idx);
+        if (void *shadow = RFWB::onWritableVec(this, idx, reg))
+            return shadow;
+        return cpu->getWritableReg(reg, threadNumber);
     }
 
     /** @todo: Make results into arrays so they can handle multiple dest
@@ -1232,30 +1250,12 @@ class DynInst : public ExecContext, public RefCounted
         const PhysRegIdPtr reg = renamedDestIdx(idx);
         if (reg->is(InvalidRegClass))
             return;
-        // §5.6 CHAOSFPU writeback-path hook: corrupt the value BEFORE it
-        // reaches the PhysReg + result queue (the FSU data path). Only
-        // fires for FP-class dests (the injector filters); nullptr when no
-        // injector attached → short-circuit on the hot path.
-        if (cpu->chaosFPUHook) {
-            cpu->chaosFPUHook->maybeCorruptWriteback(reg, val);
-        }
-        // Harpocrates FU permanent fault (Task 5.2): mask oracle on the
-        // REAL writeback path — every result of the target OpClass is
-        // XORed (execution-level permanent model). 0 when no injector.
-        if (fu_perm_enabled) {
-            const uint64_t m = fu_perm_mask_for((int)si->opClass());
-            if (m)
-                val ^= m;
-        }
-        // Harpocrates gate-level netlist fault (Task 5.3): structural
-        // stuck-at delta — clean vs faulted netlist on the same inputs;
-        // the XOR delta is applied to the architectural value.
-        if (gatefu_enabled) {
-            uint64_t delta;
-            if (gatefu_evaluate((int)si->opClass(), this, delta))
-                val ^= delta;
-        }
+        const uint64_t old = cpu->getReg(reg, threadNumber);
         cpu->setReg(reg, val, threadNumber);
+        RFWB::onScalarWrite(this, idx, reg, val);
+        RFWB::onScalarWriteAny(this, idx, reg, val);
+        iex::noteRegWrite(this, idx, val, old);
+        cacheFiNoteRegWrite(this, idx, val, old);
         setResult(reg->regClass(), val);
     }
 
@@ -1265,20 +1265,6 @@ class DynInst : public ExecContext, public RefCounted
         const PhysRegIdPtr reg = renamedDestIdx(idx);
         if (reg->is(InvalidRegClass))
             return;
-        // §5.6 CHAOSFPU writeback-path hook (blob overload — vector/FP
-        // results written as byte blobs go through HERE, not the RegVal
-        // overload; symmetric hook so SIMD FP is covered too).
-        if (cpu->chaosFPUHook) {
-            cpu->chaosFPUHook->maybeCorruptWritebackBlob(reg, val);
-        }
-        // Harpocrates FU permanent fault (Task 5.2/5.4): FP results go
-        // through THIS blob path (measured: FloatMult via the RegVal
-        // oracle matched 0). XOR the first 8 bytes by the mask.
-        if (fu_perm_enabled) {
-            const uint64_t m = fu_perm_mask_for_blob((int)si->opClass());
-            if (m)
-                *(uint64_t *)val ^= m;
-        }
         cpu->setReg(reg, val, threadNumber);
         setResult(reg->regClass(), val);
     }

@@ -855,17 +855,15 @@ class Request : public Extensible<Request>
         return _vaddr;
     }
 
-    /** CHAOSAddrPath (P-D2) injector: in-place vaddr mutation at the
-     *  address->MMU boundary (sendFragmentToTranslation, BEFORE translate).
-     *  Unlike setVirt(), this changes ONLY _vaddr — preserving size/flags/
-     *  requestorId/pc/translation state, so the corrupted vaddr is what the
-     *  PTW/MMU actually walks (reproducing core 179's D2: arch MSB d9 -> MMU
-     *  saw 00). Only meaningful pre-translation; calling after translation
-     *  has no effect on the already-resolved paddr. */
+    /** §2.4 CHAOSAddrPath: mutator for the virtual address, so the AGU
+     *  address-path fault injector can corrupt the vaddr byte7 (canonical
+     *  -> non-canonical kernel address) BEFORE translateTiming. The
+     *  request's _vaddr is rewritten; VALID_VADDR stays set (the fault IS a
+     *  vaddr corruption, the request is still translation-eligible). */
     void
-    setVaddr(Addr vaddr)
+    setVaddr(Addr new_vaddr)
     {
-        _vaddr = vaddr;
+        _vaddr = new_vaddr;
     }
 
     /** Accesssor for the requestor id. */

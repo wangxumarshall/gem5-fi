@@ -39,7 +39,11 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include "cpu/o3/MMUPropagation/MMUPropagation.hh"
+#include "cpu/o3/FPUInjector.hh"
 #include "cpu/o3/commit.hh"
+#include "cpu/o3/rnu_fi.hh"
+#include "cpu/o3/CHAOSIQ/CHAOSIQ.hh"
 
 #include <algorithm>
 #include <set>
@@ -49,12 +53,33 @@
 #include "base/loader/symtab.hh"
 #include "base/logging.hh"
 #include "cpu/base.hh"
-#include "CHAOSCov/CHAOSCov.hh"
 #include "cpu/checker/cpu.hh"
 #include "cpu/exetrace.hh"
+#include "cpu/o3/CHAOSIDU/CHAOSIDUFI.hh"  // IDU fault/retire hooks
 #include "cpu/o3/cpu.hh"
 #include "cpu/o3/dyn_inst.hh"
+#include "cpu/o3/disp_fi.hh"
 #include "cpu/o3/limits.hh"
+#include "mem/cache/cache_fi.hh"
+// gem5-fi W2.1: full definition for the read-only commit tracer called from
+// commitHead below. Non-circular: CHAOSCommitTrace.hh forward-declares
+// o3::CPU/o3::DynInst and does NOT include commit.hh (same rationale as the
+// CHAOSRAS include in commit.hh).
+#include "cpu/o3/CHAOSCommitTrace/CHAOSCommitTrace.hh"
+// gem5-fi W2.4: full definition for the read-only µarch snapshot sampler
+// called from commitHead below (second hook, same anchor point as W2.1).
+// Non-circular for the same reason as the W2.1 include above.
+#include "cpu/o3/CHAOSMicroSnap/CHAOSMicroSnap.hh"
+// gem5-fi [LSU][OBS-L3]: full definition for the read-only L3 propagation
+// tracer called from commitHead below (third hook, same anchor point as
+// W2.1/W2.4). Non-circular for the same reason (CHAOSPropagation.hh
+// forward-declares o3::CPU/o3::DynInst and does not include commit.hh).
+#include "cpu/o3/CHAOSPropagation/CHAOSPropagation.hh"
+// ROB/Commit formal experiment (ROB-M001..M005): full definition for the
+// unified commit-side fault injector called at the five hook sites below.
+// Non-circular for the same reason (CHAOSROBFault.hh forward-declares
+// o3::CPU/o3::DynInst and does not include commit.hh).
+#include "cpu/o3/CHAOSROBFault/CHAOSROBFault.hh"
 #include "cpu/o3/thread_state.hh"
 #include "cpu/timebuf.hh"
 #include "debug/Activity.hh"
@@ -516,6 +541,8 @@ Commit::squashAll(ThreadID tid)
     youngestSeqNum[tid] = lastCommitedSeqNum[tid];
 
     rob->squash(squashed_inst, tid);
+    iex::noteSquashInfo(tid, squashed_inst, "squash_all", 0);
+    cacheFiNoteSquash(tid, squashed_inst, "squash_all");
     changedROBNumEntries[tid] = true;
 
     // Send back the sequence number of the squashed instruction.
@@ -538,6 +565,8 @@ Commit::squashAll(ThreadID tid)
 void
 Commit::squashFromTrap(ThreadID tid)
 {
+    fpu_fi::trace_squash_reason(rob->isEmpty(tid) ? 0 :
+                                rob->readHeadInst(tid)->seqNum, "trap");
     squashAll(tid);
 
     DPRINTF(Commit, "Squashing from trap, restarting at PC %s\n", *pc[tid]);
@@ -603,16 +632,6 @@ Commit::tick()
     wroteToTimeBuffer = false;
     _nextStatus = Inactive;
 
-    // Harpocrates coverage (harp plan Task 2.1): per-cycle ROI bookkeeping
-    // (roi_cycles++ while inside the ROI window) + IRF occupancy sampling
-    // for the advice engine. Single predictable branch when no CHAOSCov is
-    // mounted. SDC-ED Task 3.4: also feeds the ROB occupancy-band
-    // histogram (numInstsInROB is a public ROB member; read before any
-    // commit retires this cycle, so the sample is the steady-state band).
-    if (harp_enabled)
-        harp_cov_on_cycle(cpu->robAccess().numInstsInROB,
-                          cpu->robAccess().getMaxEntries(0));
-
     if (activeThreads->empty())
         return;
 
@@ -657,6 +676,7 @@ Commit::tick()
             const DynInstPtr &inst = rob->readHeadInst(tid);
 
             ppCommitStall->notify(inst);
+            RFWB::onCommitStall(inst.get());
 
             DPRINTF(Commit,"[tid:%i] Can't commit, Instruction [sn:%llu] PC "
                     "%s is head of ROB and not ready\n",
@@ -824,6 +844,17 @@ Commit::commit()
                 squashed_inst--;
             }
 
+            // ROB-M005 (formal): unified squash cutoff extension. On a true
+            // mispredict whose first wrong-path MOV (child = branch.seq+1) is
+            // live+executed+NoFault+canCommit, widen the cutoff so the child
+            // survives while all younger wrong-path entries are still
+            // squashed. nullptr / other models = zero regression (the normal
+            // branch cutoff is returned unchanged).
+            if (chaosROBFault) {
+                squashed_inst = chaosROBFault->maybeExtendCutoff(tid,
+                                                                 squashed_inst);
+            }
+
             // All younger instructions will be squashed. Set the sequence
             // number as the youngest instruction in the ROB.
             youngestSeqNum[tid] = squashed_inst;
@@ -853,6 +884,17 @@ Commit::commit()
             }
 
             set(toIEW->commitInfo[tid].pc, fromIEW->pc[tid]);
+
+            // ROB-M004 (formal): full-PCState redirect substitution. After
+            // the IEW mispredict recovery PC has been copied, replace the
+            // outgoing commitInfo PCState with the whitelisted ALT landing
+            // (mode/EL/AArch64 preserved by PCState::set). squash reason,
+            // doneSeqNum and mispredictInst are left untouched.
+            if (chaosROBFault) {
+                chaosROBFault->maybeSubstituteRedirectPc(
+                    tid, fromIEW->mispredictInst[tid],
+                    toIEW->commitInfo[tid].pc.get());
+            }
         }
 
         if (commitStatus[tid] == ROBSquashing) {
@@ -924,6 +966,20 @@ Commit::commitInsts()
 
     DynInstPtr head_inst;
 
+    // ROB-M001 (round-3): passive head-window observation per active thread.
+    // Runs BEFORE any commit-thread selection or early exit, so a target that
+    // is at the ROB head but cannot commit (its canCommit deferred by the
+    // fault) is still observed. Read-only — does not touch scheduling,
+    // thread selection, or retirement.
+    if (chaosROBFault) {
+        for (ThreadID obs_tid : *activeThreads) {
+            const DynInst *obs_head =
+                rob->isEmpty(obs_tid) ? nullptr
+                                      : rob->readHeadInst(obs_tid).get();
+            chaosROBFault->observeCommitHead(obs_tid, obs_head);
+        }
+    }
+
     // Commit as many instructions as possible until the commit bandwidth
     // limit is reached, or it becomes impossible to commit any more.
     while (num_committed < commitWidth) {
@@ -970,6 +1026,7 @@ Commit::commitInsts()
                     "ROB.\n");
 
             rob->retireHead(commit_thread);
+            DispFI::onSquash(head_inst.get(), "commit retire squashed");
 
             ++stats.commitSquashedInsts;
             // Notify potential listeners that this instruction is squashed
@@ -1000,32 +1057,14 @@ Commit::commitInsts()
                     ->committedInstType[head_inst->opClass()]++;
                 stats.committedInstType[tid][head_inst->opClass()]++;
                 ppCommit->notify(head_inst);
+                RFWB::onCommit(head_inst.get());
+                RNUI::onCommit(head_inst.get());
+                DispFI::onCommit(head_inst.get());
 
-                // Harpocrates IRF-ACE (Task 2.2): commit-confirmed read —
-                // each physical source register of a COMMITTED instruction
-                // is a consumption that no squash can retract.
-                // SDC-ED Task 3.1: the same commit-confirmed read closes
-                // any load-use birth mark on the slot (first consumption
-                // of load data → load-use distance histogram).
-                if (harp_enabled && gem5::CHAOSCov::roiActive()) {
-                    // SDC-ED Task 4.1: dynamic-slice node FIRST — the
-                    // commit-read hook below tags its logged events
-                    // with this node's index (slice_nodes.size()-1).
-                    harp_cov_on_slice_commit(head_inst);
-                    for (size_t sr = 0; sr < head_inst->numSrcRegs(); ++sr) {
-                        const PhysRegIdPtr reg = head_inst->renamedSrcIdx(sr);
-                        const auto cls = reg->classValue();
-                        if (cls == IntRegClass) {
-                            harp_cov_on_prf_commit_read(0, reg->index());
-                            harp_cov_on_load_use(0, reg->index());
-                        } else if (cls == FloatRegClass) {
-                            harp_cov_on_prf_commit_read(1, reg->index());
-                            harp_cov_on_load_use(1, reg->index());
-                        } else if (cls == VecRegClass) {
-                            harp_cov_on_prf_commit_read(2, reg->index());
-                            harp_cov_on_load_use(2, reg->index());
-                        }
-                    }
+                // ROB-M001 (round-3): passive observation of the target ADD's
+                // own commit/retire (ends the head-stall window). Read-only.
+                if (chaosROBFault) {
+                    chaosROBFault->observeM001Commit(tid, head_inst->seqNum);
                 }
 
                 // hardware transactional memory
@@ -1198,6 +1237,24 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
     // Check if the instruction caused a fault.  If so, trap.
     Fault inst_fault = head_inst->getFault();
 
+    // §2.18 CHAOSRAS: exc_suppress — clear the commit-time fault so the
+    // DUE/SError is silently swallowed (no trap, no RAS record). Quantifies
+    // the 'DUE-to-SDC conversion at commit' (§2.18 exc_suppress). After
+    // clearing, re-read inst_fault. nullptr = no injection (zero regression).
+    if (chaosRAS) {
+        chaosRAS->maybeCorrupt(tid, head_inst.get());
+        inst_fault = head_inst->getFault();  // re-read after possible clearing
+    }
+
+    // ROB-M003 (formal): commit-side BRK exception suppression. Precisely
+    // gated on SoftwareBreakpoint + target PC + dyn seq; clears only the
+    // target BRK's pending Fault (NoFault) so no trap request is issued.
+    // nullptr / other models / non-target / non-BRK faults = zero regression.
+    if (chaosROBFault) {
+        chaosROBFault->maybeSuppressBrk(tid, head_inst.get());
+        inst_fault = head_inst->getFault();  // re-read after possible clearing
+    }
+
     // hardware transactional memory
     // if a fault occurred within a HTM transaction
     // ensure that the transaction aborts
@@ -1234,6 +1291,11 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
 
         head_inst->setCompleted();
 
+        // CHAOS IDU (M005): record precise commit-time fault delivery.
+        if (cpu->chaosIDU)
+            cpu->chaosIDU->noteCommitFault(head_inst.get(),
+                                           inst_fault->name());
+
         // If instruction has faulted, let the checker execute it and
         // check if it sees the same fault and control flow.
         if (cpu->checker) {
@@ -1247,6 +1309,17 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
         // execution doesn't generate extra squashes.
         thread[tid]->noSquashFromTC = true;
 
+        // [MMU-PHASE3 / M06] Architectural exception delivery: the faulting
+        // instruction reached the head of the ROB and the trap is about to
+        // be taken. This is the point where a propagated translation fault
+        // becomes architectural (it will not commit). ReExec is a replay
+        // signal, not a real fault, so it is not reported as delivery.
+        if (MMUPropagation::instance() && !head_inst->notAnInst() &&
+                dynamic_cast<ReExec*>(inst_fault.get()) == nullptr) {
+            MMUPropagation::instance()->mmuNoteExceptionDelivery(
+                head_inst->seqNum, nullptr, inst_fault->name());
+        }
+
         // Execute the trap.  Although it's slightly unrealistic in
         // terms of timing (as it doesn't wait for the full timing of
         // the trap event to complete before updating state), it's
@@ -1256,6 +1329,10 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
         cpu->trap(inst_fault, tid,
                   head_inst->notAnInst() ? nullStaticInstPtr :
                       head_inst->staticInst);
+
+        // CHAOS IDU (M005): snapshot vector PC + ESR/ELR/VBAR/SPSR.
+        if (cpu->chaosIDU)
+            cpu->chaosIDU->noteTrapTaken(head_inst.get());
 
         // Exit state update mode to avoid accidental updating.
         thread[tid]->noSquashFromTC = false;
@@ -1299,14 +1376,84 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
 
     // Update the commit rename map
     for (int i = 0; i < head_inst->numDestRegs(); i++) {
-        renameMap[tid]->setEntry(head_inst->flattenedDestIdx(i),
-                                 head_inst->renamedDestIdx(i));
+        PhysRegIdPtr dest_phys = head_inst->renamedDestIdx(i);
+        // Capture the OLD committed mapping (freed once setEntry supersedes it)
+        // for the round-5 phys-reg lifecycle observation.
+        PhysRegIdPtr old_phys =
+            renameMap[tid]->lookup(head_inst->flattenedDestIdx(i));
+        // ROB-M002 (formal): committed-map publication tag substitution. For
+        // the target MOV X0,#A the committed map[X0] is published as X19's
+        // Palt instead of Pnew. nullptr / other models / non-target dests =
+        // zero regression (dest_phys returned unchanged).
+        if (chaosROBFault) {
+            dest_phys = chaosROBFault->maybeSubstituteCommitTag(
+                tid, head_inst.get(), i, dest_phys, renameMap[tid]);
+        }
+        renameMap[tid]->setEntry(head_inst->flattenedDestIdx(i), dest_phys);
+
+        // ROB-M002 (round-5): passive commit-map publication observation.
+        if (chaosROBFault) {
+            chaosROBFault->observeM002CommitPublish(
+                tid, head_inst.get(), head_inst->flattenedDestIdx(i),
+                dest_phys, old_phys);
+        }
     }
+
+    /* IEX paper experiments: read-only commit/propagation witness. */
+    iex::noteCommit(head_inst.get(), rob->getThreadEntries(tid));
+    cacheFiNoteInstCommit(head_inst.get());
+
+    if (cacheFiWantsCommit(head_inst->pcState().instAddr())) {
+        const Addr cpc = head_inst->pcState().instAddr();
+        cacheFiNoteCommit(tid, cpc, head_inst->seqNum,
+                          head_inst->staticInst->disassemble(cpc));
+    }
+
+    fpu_fi::trace_commit(head_inst.get(), head_inst->seqNum);
+
+    if (cpu->chaosIQ)
+        cpu->chaosIQ->isuCommit(head_inst);
+
+    /* gem5-fi W2.1 */ if (chaosCommitTrace) {
+        // Read-only L2 commit trace, one line per committed instruction.
+        // Placed AFTER the setEntry loop and BEFORE rob->retireHead.
+        // [W2.4 correction 2026-09-24: this commit-side setEntry loop does
+        // NOT contain the injection hook — CHAOSRenameMap only hooks the
+        // FRONT rename map. The trace captures injected mappings via the
+        // inst's own renamedDestIdx, assigned at rename time.] nullptr = no
+        // trace (zero regression).
+        chaosCommitTrace->traceCommit(tid, head_inst.get());
+    }
+
+    /* gem5-fi W2.4 */ if (chaosMicroSnap) {
+        // Read-only L1 µarch snapshot: the sampler keeps its own commit
+        // counter and emits one CSV row every snapEvery commits (RAT per
+        // class + ROB/IQ/freelist occupancy + ROB head/tail + tick). Same
+        // anchor point as the W2.1 trace so both observation layers see the
+        // same commit stream. nullptr = no snapshot (zero regression).
+        chaosMicroSnap->maybeSample(tid, head_inst.get());
+    }
+
+    /* gem5-fi [LSU][OBS-L3] */ if (chaosPropagation) {
+        // Read-only L3 propagation: commit-side taint propagation — consumer
+        // nodes when a source phys reg is in the tracer's taint set, first
+        // errant_commit, dest re-taint / clean-overwrite. Same anchor point
+        // as W2.1/W2.4 (after the commit-renameMap setEntry loop, before
+        // rob->retireHead) so all three observation layers see the same
+        // commit stream. nullptr = no tracer (zero regression).
+        chaosPropagation->noteCommit(tid, head_inst.get());
+    }
+    if (auto *mp = MMUPropagation::instance())
+        mp->mmuNoteCommit(head_inst.get());
 
     // hardware transactional memory
     // the HTM UID is purely for correctness and debugging purposes
     if (head_inst->isHtmStart())
         iewStage->setLastRetiredHtmUid(tid, head_inst->getHtmTransactionUid());
+
+    // CHAOS IDU: retire evidence for the injected dynamic instance.
+    if (cpu->chaosIDU)
+        cpu->chaosIDU->noteCommitRetire(head_inst.get());
 
     // Finally clear the head ROB entry.
     rob->retireHead(tid);
@@ -1350,6 +1497,7 @@ Commit::getInsts()
                     tid, inst->seqNum, inst->pcState());
 
             rob->insertInst(inst);
+            iex::noteRobInsert(inst.get());
 
             assert(rob->getThreadEntries(tid) <= rob->getMaxEntries(tid));
 
@@ -1376,10 +1524,39 @@ Commit::markCompletedInsts()
                     fromIEW->insts[inst_num]->pcState(),
                     fromIEW->insts[inst_num]->seqNum);
 
+            // W5.4 CHAOSROB done_delay(_event) (ooo 04-design-matrix
+            // D34/D35, done位·延迟置位): a true return skips THIS
+            // setCanCommit — fromIEW carries each completion exactly
+            // once, so the skip is permanent (the entry never becomes
+            // committable; ROB fills -> Timeout). nullptr / other modes
+            // = zero regression.
+            if (chaosROB && chaosROB->maybeDelayDoneBit(
+                    fromIEW->insts[inst_num])) {
+                continue;
+            }
+
+            // ROB-M001 (formal): bounded canCommit delay. For the target ADD
+            // completion message, defer setCanCommit by +delayCycles gem5 CPU
+            // cycles (DynInstPtr saved, re-validated at release). A true
+            // return skips THIS immediate setCanCommit; the module releases
+            // it later (or cancels with a recorded reason). nullptr / other
+            // models / non-target = zero regression.
+            if (chaosROBFault && chaosROBFault->maybeDelayCanCommit(
+                    fromIEW->insts[inst_num])) {
+                continue;
+            }
+
             // Mark the instruction as ready to commit.
             fromIEW->insts[inst_num]->setCanCommit();
         }
     }
+
+    // W5.4 CHAOSROB done_early(_event) (ooo 04-design-matrix D32/D33,
+    // done位·提前置位): once per cycle, force CanCommit+Executed on a
+    // ROB-resident entry whose execution has not finished (the paired
+    // setExecuted bypasses the commitHead un-executed-head assert).
+    // nullptr / other modes = zero regression.
+    if (chaosROB) chaosROB->maybeEarlyDoneBit();
 }
 
 void

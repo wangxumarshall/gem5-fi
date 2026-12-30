@@ -4,10 +4,14 @@
 #include <random>
 
 #include "mem/cache/cache.hh"
+#include "cpu/o3/chaos_l0.hh"           // LSU W3 L0
+#include "cpu/o3/chaos_lsu_trigger.hh"  // LSU W2 trigger
 #include "params/CHAOSCache.hh"
 #include "sim/sim_object.hh"
 
 #include "mem/cache/cache.hh"
+#include "cpu/o3/chaos_l0.hh"           // LSU W3 L0
+#include "cpu/o3/chaos_lsu_trigger.hh"  // LSU W2 trigger
 #include "params/CHAOSCache.hh"
 #include <bitset>
 #include <string>
@@ -26,49 +30,11 @@ class CHAOSCache : public SimObject
     CHAOSCache(const CHAOSCacheParams& params);
     virtual ~CHAOSCache() {}
 
-    // §5.8B tag-array fault, FALSE-HIT formulation (v2, learned from the
-    // first verification round): directly rewriting the stored tag via
-    // setTag made the block evict under an address the snoop filter never
-    // tracked (WritebackDirty/CleanEvict of an untracked line panics in
-    // snoop_filter.cc:144 — a SimulatorError, not a valid DUE outcome).
-    // The FAULT MODEL the plan §2.3 actually specifies is "tag >=3-bit:
-    // silent false-hit": a lookup for address A is answered by the block
-    // of ANOTHER address B of the same set. We therefore model the fault
-    // AT LOOKUP TIME: the injector registers a false-hit alias (victim
-    // way -> alias way, one set), and BaseTags::findBlock() diverts a
-    // lookup that matched the victim block to the alias block instead.
-    // The tag STORE stays untouched, so evictions/writebacks remain
-    // protocol-consistent (the line evicts under its REAL address); only
-    // the data SUPPLY is wrong — exactly the SDC-relevant semantics.
-    //
-    // Called from BaseTags::findBlock() when a lookup matched a block.
-    // blk is the block that matched; entries are the set's possible
-    // entries (for locating the alias way). Returns the block to SERVE
-    // instead (the alias block), or nullptr to keep the original match.
-    // Hot path: no alias registered -> nullptr (one predictable branch).
-    CacheBlk* chaosDivertFindBlock(CacheBlk *blk,
-        const std::vector<ReplaceableEntry*> &entries,
-        const CacheBlk::KeyType &key) const;
-
-    // §5.8A victim-field injection: called from BaseCache::writebackBlk
-    // AFTER pkt->setDataFromBlock copied the block's (intact) data —
-    // corrupts the writeback payload IN FLIGHT. Models a fault in the
-    // eviction/writeback data path: the cache line is fine, the data
-    // that goes DOWN to the next level is wrong (a victim-path fault
-    // invisible to data-array or tag injectors). Respects the
-    // probability/firstClock/lastClock/maxFaults gates; logs old/new
-    // bytes + the block address to cache_injections.log.
-    void chaosCorruptWriteback(PacketPtr pkt, CacheBlk *blk);
-
-  private:
-    // False-hit alias state: {set, victim way, alias way}. A single alias
-    // is registered per injection (single-fault discipline, G5). The
-    // victim is the block whose tag is considered corrupted; the alias is
-    // the block whose DATA gets served to lookups that match the victim.
-    unsigned tag_alias_set = 0;
-    unsigned victim_way = 0;
-    unsigned alias_way = 0;
-    bool tag_alias_valid = false;
+    /** v1.2 Phase 14 (plan item 2): victim/writeback-path fault. Called by
+     *  BaseCache::writebackBlk AFTER the packet data is set — XORs a byte
+     * of the IN-FLIGHT writeback payload (the cache array stays clean).
+     *  Returns true if corrupted. Nullptr-safe. */
+    bool maybeCorruptVictim(PacketPtr pkt);
 
   private:
     enum class FaultType {
@@ -96,20 +62,6 @@ class CHAOSCache : public SimObject
     int cycles_permament_fault_check;
     bool write_log;
 
-    // S0-3: protection-aware ECC model (plan §4.2, §2.3 N1 TRM Table 9-1
-    // proxy). none = raw (escape); sed/secded/secded_poison/parity_interleaved
-    // = model the ECC outcome post-injection and report a PA marker
-    // (EccCorrected/Poisoned/Latent) for classify_run_pa nine-class split.
-    enum class ProtectionModel { None, SED, SECDED, SECDEDPoison, ParityInterleaved };
-    static ProtectionModel stringToProtectionModel(const std::string &s);
-    const char *protectionModelToString(ProtectionModel m);
-    ProtectionModel protection_model;
-    // Apply the ECC model post-injection: may REVERT the corruption (ECC
-    // corrected) or leave it (escaped). Reports the outcome label + bumps the
-    // matching stat. Returns true if the corruption survived (data left dirty).
-    bool applyProtectionModel(uint8_t *byte, uint8_t orig, uint8_t mask,
-                              int byteOffset, Addr blockAddr);
-
     // Directed-injection target (report §六.3 'fixed-to' runs): when
     // non-default, the injector pins the fault to a SPECIFIC cache block
     // (by its address) and/or byte offset, instead of random sampling.
@@ -119,21 +71,20 @@ class CHAOSCache : public SimObject
     // target_byte_offset < 0 = random byte (orig).
     Addr target_block_addr;
     int target_byte_offset;
-    bool paired_sector;
-    // §5.8C: data(legacy)/rd/rn/rm/opcode (L1I semantic fields);
-    // §5.8B: tag/tag_to_legal/valid/dirty/repl/coh (metadata fields).
-    // §7.7 128B fault-domain proxy (fault both 64B sectors)
+    bool paired_sector;  // §7.7 128B fault-domain proxy (fault both 64B sectors)
+    // §2.7/§2.11 field-level fault: data (default) / valid / dirty / coh.
     std::string target_field;
+    std::string l1i_semantic_field;
 
-    // §5.8B metadata-field injection: apply the fault to the target
-    // block's METADATA (tag/valid/dirty/repl/coh) instead of its data
-    // bytes. Returns true if a metadata fault was applied (the caller
-    // then skips the legacy byte path entirely).
-    bool injectMetadataFault(CacheBlk *blk, BaseTags *tags, Addr blockAddr);
-    // §5.8B tag false-hit: pick the WAY of another VALID block in the
-    // SAME set as blk (the alias whose data gets served). Returns the
-    // way index, or -1 if no other valid block exists in the set.
-    int pickSameSetAliasWay(CacheBlk *blk);
+    // §1.2 protection-aware modeling layer (N1 TRM Table 9-1 PROXY).
+    // Post-injection, applyProtection() decides the observable outcome keyed
+    // on popcount(mask): Corrected (undo), DetectedContained (invalidate),
+    // Latent (poison-log, classic cache has no poison bit), SilentEscape
+    // (leave, >=3-bit / sed >=2-bit), Raw (none default = leave). Default
+    // "none" = zero regression vs prior behavior.
+    std::string protection_model;
+    enum class ProtectionOutcome { Raw, Corrected, DetectedContained, Latent, SilentEscape };
+    static ProtectionOutcome stringToProtectionModel(const std::string &s);
 
     EventFunctionWrapper attackEvent, periodicCheck;
     Tick first_tick, last_tick, ticks_permament_fault_check;
@@ -144,12 +95,44 @@ class CHAOSCache : public SimObject
     std::mt19937 rng;
     std::random_device rd;
     uint64_t rng_seed;  // 0 = random_device (orig, non-reproducible); else fixed
-    uint64_t max_faults;            // G5: 0 = unlimited; else cap
+    uint64_t max_faults;            // G6: 0 = unlimited; else cap
     uint64_t faults_injected_count; // G5: running count
-    OutputStream *log_stream;
+
+    // LSU W6/W10: event-normalized trigger + L0 funnel
+    ChaOSLsuTrigger *lsuTrigger = nullptr;
+    ChaOSL0Funnel l0_funnel;
+    // [LSU][OBS-L3] nullptr default: the ctor only assigns log_stream when
+    // probability != 0, and the [OBS-L3] funnel helper reads it on every
+    // injection — the default-init makes that read defined (defensive; the
+    // write_log uses inside injectFault keep their existing guards).
+    OutputStream *log_stream = nullptr;
+    // v1.2 Phase 14 (plan item 2): victim/writeback-path fault mode.
+    bool victim_fault = false;
+
+    // [LSU][OBS-L3] real funnel counters for the legacy attack path
+    // (attempted = attack-event firings, eligible = firings that found
+    // >=1 valid block, injected = the existing faults_injected_count) +
+    // the funnel-row helper: one prop-trace funnel node (abort-survivable,
+    // per-node gzflush) + one best-effort FUNNEL line in the injection log
+    // (the log is a simout stream and is LOST on abort; the prop-trace node
+    // is the durable copy — central requirement: abort samples must carry
+    // attempted/eligible).
+    uint64_t attack_attempts = 0;
+    uint64_t attack_eligible = 0;
+    void noteFunnelAtInjection();
     
     static FaultType stringToFaultType(const std::string &s);
     const char* faultTypeToString(CHAOSCache::FaultType f);
+    static ProtectionOutcome stringToProtectionModelPub(const std::string &s);
+    const char* protectionOutcomeToString(CHAOSCache::ProtectionOutcome o);
+    // §1.2 post-injection protection handling. Called right after the byte
+    // mutation (data[byteOffset] ^= mask etc.). `blk` is the faulted block
+    // (for invalidate on sed/secded 2-bit); `byteOffset`+`mask` define the
+    // injection (popcount(mask) = bits flipped). `orig_byte` is the pre-fault
+    // byte (for undo = Corrected). Returns the outcome; logs to fault log.
+    ProtectionOutcome applyProtection(CacheBlk *blk, int byteOffset,
+                                      uint8_t mask, uint8_t orig_byte,
+                                      FaultType ft, bool is_paired = false);
     void scheduleAttack(Tick tick);
     void scheduleCheckPermanentFault(Tick time);
     BaseTags* getTags() const;
@@ -164,20 +147,6 @@ class CHAOSCache : public SimObject
       statistics::Scalar numStuckAtZero;
       statistics::Scalar numStuckAtOne;
       statistics::Scalar numPermanentFaults;
-      // S0-3: protection-aware ECC outcome stats (plan §6.5).
-      statistics::Scalar numEccCorrected;          // 1-bit, ECC corrected (reverted)
-      statistics::Scalar numDetectedContained;    // 2-bit, ECC detected+contained (poison)
-      statistics::Scalar numLatent;                // >=3-bit, beyond SECDED (escaped)
-      statistics::Scalar numRawEscaped;            // protectionModel=none, raw escape
-      // §5.8B metadata-field stats (per-field counters; a metadata fault
-      // is counted BOTH in numFaultsInjected and its per-field counter).
-      statistics::Scalar numTagFaults;             // tag bit_flip (false-hit)
-      statistics::Scalar numTagToLegalFaults;      // tag F5 same-set substitution
-      statistics::Scalar numValidFaults;           // valid-bit clear (refetch)
-      statistics::Scalar numDirtyFaults;           // dirty-bit flip (silent loss)
-      statistics::Scalar numReplFaults;            // replacement-data poisoning
-      statistics::Scalar numCohFaults;             // coherence permission flip
-      statistics::Scalar numVictimFaults;          // writeback-path payload corruption
 
       CHAOSCacheStats(statistics::Group *parent);
     };

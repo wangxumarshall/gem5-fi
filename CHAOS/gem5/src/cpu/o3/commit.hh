@@ -52,6 +52,10 @@
 #include "cpu/o3/limits.hh"
 #include "cpu/o3/rename_map.hh"
 #include "cpu/o3/rob.hh"
+// §2.18 CHAOSRAS: included so Commit::commitHead's inline hook can call
+// chaosRAS->maybeCorrupt(). Non-circular: CHAOSRAS.hh forward-declares
+// o3::Commit (does NOT include commit.hh).
+#include "cpu/o3/CHAOSRAS/CHAOSRAS.hh"
 #include "cpu/timebuf.hh"
 #include "enums/CommitPolicy.hh"
 #include "sim/probe/probe.hh"
@@ -60,6 +64,18 @@ namespace gem5
 {
 
 struct BaseO3CPUParams;
+
+// §2.18 CHAOSRAS: forward decl (gem5 top-level namespace, not o3).
+class CHAOSRAS;
+// W2.1 CHAOSCommitTrace: forward decl (gem5 top-level namespace, not o3).
+class CHAOSCommitTrace;
+// W2.4 CHAOSMicroSnap: forward decl (gem5 top-level namespace, not o3).
+class CHAOSMicroSnap;
+// [LSU][OBS-L3] CHAOSPropagation: forward decl (gem5 top-level, not o3).
+class CHAOSPropagation;
+// ROB/Commit formal experiment (ROB-M001..M005): forward decl (gem5
+// top-level, not o3). Full def in cpu/o3/CHAOSROBFault/CHAOSROBFault.hh.
+class CHAOSROBFault;
 
 namespace o3
 {
@@ -346,6 +362,74 @@ class Commit
     /** Pointer to O3CPU. */
     CPU *cpu;
 
+    // §2.18 CHAOSRAS: raw pointer to the RAS-escape injector. Set by the
+    // injector's startup() (cpu->o3Commit().setChaosRAS(this)). nullptr = no
+    // injection (zero regression). Forward-declared above.
+    ::gem5::CHAOSRAS *chaosRAS = nullptr;
+
+  public:
+    /** §2.18 CHAOSRAS accessor. */
+    void setChaosRAS(::gem5::CHAOSRAS *p) { chaosRAS = p; }
+
+  private:
+    // W2.1 CHAOSCommitTrace: raw pointer to the READ-ONLY commit tracer.
+    // Set by the tracer's startup() (cpu->o3Commit().setChaosCommitTrace
+    // (this)). nullptr = no trace (zero regression). Forward-declared above.
+    ::gem5::CHAOSCommitTrace *chaosCommitTrace = nullptr;
+
+  public:
+    /** W2.1 CHAOSCommitTrace accessor. */
+    void setChaosCommitTrace(::gem5::CHAOSCommitTrace *p) { chaosCommitTrace = p; }
+
+  private:
+    // W2.4 CHAOSMicroSnap: raw pointer to the READ-ONLY µarch snapshot
+    // sampler. Set by the sampler's startup() (cpu->o3Commit().
+    // setChaosMicroSnap(this)). nullptr = no snapshot (zero regression).
+    // Forward-declared above.
+    ::gem5::CHAOSMicroSnap *chaosMicroSnap = nullptr;
+
+  public:
+    /** W2.4 CHAOSMicroSnap accessor. */
+    void setChaosMicroSnap(::gem5::CHAOSMicroSnap *p) { chaosMicroSnap = p; }
+
+  private:
+    // [LSU][OBS-L3] CHAOSPropagation: raw pointer to the READ-ONLY L3
+    // propagation tracer. Set by the tracer's startup()
+    // (cpu->o3Commit().setChaosPropagation(this)). nullptr = no tracer
+    // (zero regression). Forward-declared above.
+    ::gem5::CHAOSPropagation *chaosPropagation = nullptr;
+
+  public:
+    /** [LSU][OBS-L3] CHAOSPropagation accessor. */
+    void setChaosPropagation(::gem5::CHAOSPropagation *p) { chaosPropagation = p; }
+
+  private:
+    // W5.4 CHAOSROB done-bit family (ooo 04-design-matrix D32-D35): raw
+    // pointer for the Commit::markCompletedInsts hooks — done_delay
+    // (_event) conditionally skips one setCanCommit (the entry is never
+    // marked done); done_early(_event) forces CanCommit+Executed on a
+    // not-yet-completed ROB-resident entry. Set by the injector's
+    // startup() (cpu->o3Commit().setChaosROB(this)). nullptr = no
+    // injection (zero regression). The class definition is already
+    // visible here via rob.hh -> CHAOSROB.hh (the §2.3 include).
+    ::gem5::CHAOSROB *chaosROB = nullptr;
+
+  public:
+    /** W5.4 CHAOSROB accessor. */
+    void setChaosROB(::gem5::CHAOSROB *p) { chaosROB = p; }
+
+  private:
+    // ROB/Commit formal experiment (ROB-M001..M005): raw pointer to the
+    // unified fault injector. Set by the injector's startup()
+    // (cpu->o3Commit().setChaosROBFault(this)). nullptr = no injection
+    // (zero regression). Forward-declared above.
+    ::gem5::CHAOSROBFault *chaosROBFault = nullptr;
+
+  public:
+    /** ROB/Commit formal experiment accessor. */
+    void setChaosROBFault(::gem5::CHAOSROBFault *p) { chaosROBFault = p; }
+
+  private:
     /** Vector of all of the threads. */
     std::vector<ThreadState *> thread;
 

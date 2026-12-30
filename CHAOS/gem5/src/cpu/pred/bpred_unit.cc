@@ -41,6 +41,8 @@
  */
 
 #include "cpu/pred/bpred_unit.hh"
+#include "cpu/o3/CHAOSBPU/CHAOSBPU.hh"  // v1.2 Phase 16: RAS hook
+#include "cpu/o3/CHAOSBPU/CHAOSBPUFI.hh"  // BPU 5×3 directed injector
 
 #include <algorithm>
 
@@ -54,6 +56,12 @@ namespace gem5
 
 namespace branch_prediction
 {
+
+// v1.2 Phase 16 (item 1): the CHAOSBPU RAS-fault hook registry (declared
+// in bpred_unit.hh). The injector (gem5::CHAOSBPU) sets it from its ctor
+// when mode==ras_flip; the return-predict path consults it after the
+// RAS pop. nullptr = zero regression.
+gem5::CHAOSBPU *BPredUnit::chaosRasHook = nullptr;
 
 BPredUnit::BPredUnit(const Params &params)
     : SimObject(params), numThreads(params.numThreads),
@@ -150,7 +158,19 @@ BPredUnit::predict(const StaticInstPtr &inst, const InstSeqNum &seqNum,
     } else {
         // Conditional branches -------
         ++stats.condPredicted;
+        // BPU-M005 observation: real seqNum/pc context for the direction
+        // lookup (so LocalBP/conditional probe lookups carry the real seq).
+        if (auto *fi = chaosBpuFi()) {
+            fi->observeLookupContext(tid, seqNum, pc.instAddr());
+        }
         hist->condPred = cPred->lookup(tid, pc.instAddr(), hist->bpHistory);
+
+        // BPU-M002 hook: single-shot conditional-direction inversion
+        // (after cPred->lookup returns, before direction dispatch/history).
+        if (auto *fi = chaosBpuFi()) {
+            hist->condPred = fi->invertCondDir(tid, seqNum, pc.instAddr(),
+                                               hist->condPred, brType);
+        }
 
         if (hist->condPred) {
             ++stats.condPredictedTaken;
@@ -178,7 +198,17 @@ BPredUnit::predict(const StaticInstPtr &inst, const InstSeqNum &seqNum,
      */
     stats.BTBLookups++;
     const PCStateBase * btb_target = btb->lookup(tid, pc.instAddr(), brType);
-    if (btb_target) {
+
+    // BPU-M001 hook: single-shot suppression of the effective BTB hit
+    // (after lookup returns, before the provider=BTB assignment is consumed).
+    bool btb_effective_masked = false;
+    if (auto *fi = chaosBpuFi()) {
+        btb_effective_masked =
+            btb_target != nullptr &&
+            fi->maskBTBHit(tid, seqNum, pc.instAddr(), hist->predTaken, brType);
+    }
+
+    if (btb_target && !btb_effective_masked) {
         stats.BTBHits++;
         hist->btbHit = true;
 
@@ -186,6 +216,12 @@ BPredUnit::predict(const StaticInstPtr &inst, const InstSeqNum &seqNum,
             hist->targetProvider = TargetProvider::BTB;
             set(hist->target, btb_target);
         }
+    } else if (btb_target && btb_effective_masked) {
+        // Raw BTB hit observed, effective hit masked once (M001). Record the
+        // raw hit only; provider stays NoTarget so the normal fall-through
+        // path produces PC+4.
+        stats.BTBHits++;
+        hist->btbHit = true;
     }
 
     DPRINTF(Branch, "[tid:%i, sn:%llu] PC:%#x BTB:%s\n",
@@ -213,7 +249,24 @@ BPredUnit::predict(const StaticInstPtr &inst, const InstSeqNum &seqNum,
             // In case of a call build the return address and
             // push it to the RAS.
             auto return_addr = inst->buildRetPC(pc, pc);
+
+            // BPU-M004 hook: single-shot substitution of the stored RAS
+            // push PCState (after buildRetPC, before ras->push).
+            if (auto *fi = chaosBpuFi()) {
+                fi->substRasPush(tid, seqNum, pc.instAddr(), *return_addr);
+            }
+
             ras->push(tid, *return_addr, hist->rasHistory);
+
+            // BPU-M004 observation: record the BL push with native RAS state
+            // (slot/tos/depth) and a derived push id for RET pairing, keyed by
+            // the native RASHistory pointer for squash-restore tracking.
+            if (auto *fi = chaosBpuFi()) {
+                fi->observeRasPush(tid, seqNum, pc.instAddr(),
+                                   return_addr->instAddr(),
+                                   ras->tos(tid), ras->depth(tid),
+                                   hist->rasHistory);
+            }
 
             DPRINTF(Branch, "[tid:%i] [sn:%llu] Instr. %s was "
                     "a call, push return address %s onto the RAS\n",
@@ -227,8 +280,27 @@ BPredUnit::predict(const StaticInstPtr &inst, const InstSeqNum &seqNum,
             const PCStateBase *return_addr = ras->pop(tid, hist->rasHistory);
             if (return_addr) {
 
+                // BPU-M004 observation: record the RET pop (paired with the
+                // latest BL push), keyed by the native RASHistory pointer.
+                if (auto *fi = chaosBpuFi()) {
+                    fi->observeRasPop(tid, seqNum, pc.instAddr(),
+                                      return_addr->instAddr(),
+                                      ras->tos(tid), ras->depth(tid),
+                                      hist->rasHistory, "normal");
+                }
+
                 // Set the target to the return address
                 set(hist->target, *return_addr);
+
+                // v1.2 Phase 16 (item 1): CHAOSBPU ras_flip — flip a bit of
+                // the RAS-predicted return address (the return-stack F5).
+                // AFTER set(): hist->target is guaranteed initialized (the
+                // pre-set hook dereferenced a null unique_ptr — real-machine
+                // SIGSEGV in instAddr, pcstate.hh:110). nullptr / non-
+                // ras_flip mode = zero regression.
+                if (chaosRasHook)
+                    chaosRasHook->maybeCorruptRas(tid, *hist->target);
+
                 hist->targetProvider = TargetProvider::RAS;
 
                 DPRINTF(Branch, "[tid:%i] [sn:%llu] Instr. %s is a "
@@ -300,6 +372,14 @@ BPredUnit::predict(const StaticInstPtr &inst, const InstSeqNum &seqNum,
     // at commit the prediction was correct.
     hist->actuallyTaken = hist->predTaken;
     set(pc, *hist->target);
+
+    // BPU-FI prediction observation (target PC only): raw/effective direction
+    // and target + provider, before speculative history update.
+    if (auto *fi = chaosBpuFi()) {
+        fi->observePredict(tid, seqNum, hist->pc, hist->predTaken,
+                           hist->target->instAddr(),
+                           enums::TargetProviderStrings[hist->targetProvider]);
+    }
 
     DPRINTF(Branch, "%s(tid:%i, sn:%i, PC:%#x, %s) -> taken:%i, target:%s "
             "provider:%s\n", __func__, tid, seqNum, hist->pc,
@@ -376,6 +456,13 @@ BPredUnit::commitBranch(ThreadID tid, PredictorHistory* &hist)
                 hist->predTaken, hist->actuallyTaken,
                 hist->target->instAddr());
 
+    // BPU-M005 hook: observe the non-squash commit update (arms the drop for
+    // the synchronous LocalBP::update). Must run before cPred->update.
+    if (auto *fi = chaosBpuFi()) {
+        fi->observeCommitUpdate(tid, hist->seqNum, hist->pc,
+                                hist->actuallyTaken);
+    }
+
     // Update the branch predictor with the correct results.
     cPred->update(tid, hist->pc, hist->actuallyTaken, hist->bpHistory, false,
                   hist->inst, hist->target->instAddr());
@@ -387,6 +474,15 @@ BPredUnit::commitBranch(ThreadID tid, PredictorHistory* &hist)
     }
 
     if (ras) {
+        // BPU-M004 observation: clean up the sidecar snapshot for the committed
+        // native RASHistory (before ras->commit deletes it). Does NOT change
+        // native RAS state.
+        if (hist->rasHistory) {
+            if (auto *fi = chaosBpuFi()) {
+                fi->observeRasCommit(tid, hist->seqNum, hist->pc, hist->rasHistory);
+            }
+        }
+
         ras->commit(tid, hist->mispredict,
                          hist->type,
                          hist->rasHistory);
@@ -395,6 +491,12 @@ BPredUnit::commitBranch(ThreadID tid, PredictorHistory* &hist)
     // Correct BTB (at commit) -------------------------------------
     // Update the BTB for all committed taken branches.
     if (hist->actuallyTaken && !updateBTBAtSquash) { updateBTB(tid, hist); }
+
+    // BPU-FI retirement observation (target PC only).
+    if (auto *fi = chaosBpuFi()) {
+        fi->observeCommit(tid, hist->seqNum, hist->pc, hist->mispredict,
+                          hist->actuallyTaken, hist->target->instAddr());
+    }
 }
 
 
@@ -436,6 +538,14 @@ BPredUnit::squashHistory(ThreadID tid, PredictorHistory* &history)
 
     if (history->rasHistory) {
         assert(ras);
+
+        // BPU-M004 observation: record the rollback/restore of the native RAS
+        // history (speculative pop -> restore; pushed -> undo), keyed by the
+        // native RASHistory pointer.
+        if (auto *fi = chaosBpuFi()) {
+            fi->observeRasRollback(tid, history->seqNum, history->pc,
+                                   history->rasHistory);
+        }
 
         DPRINTF(Branch, "[tid:%i] [squash sn:%llu] Incorrect call/return "
                 "PC %#x. Fix RAS.\n", tid, history->seqNum,
@@ -493,6 +603,15 @@ BPredUnit::squash(const InstSeqNum &squashed_sn,
         DPRINTF(Branch, "[tid:%i] [squash sn:%llu] Mispredicted: %s, PC:%#x\n",
                     tid, squashed_sn, toString(hist->type), hist->pc);
 
+        // BPU-FI recovery observation (target PC only): predicted vs actual
+        // direction/target and the recovery origin (decode vs commit).
+        if (auto *fi = chaosBpuFi()) {
+            fi->observeSquash(tid, hist->seqNum, hist->pc,
+                              corr_target.instAddr(), actually_taken,
+                              from_commit, hist->predTaken,
+                              hist->target->instAddr());
+        }
+
         // Update stats
         stats.corrected[tid][hist->type]++;
         if (hist->target &&
@@ -546,7 +665,13 @@ BPredUnit::squash(const InstSeqNum &squashed_sn,
                         "Incorrectly predicted return [sn:%llu] PC: %#x\n",
                         tid, squashed_sn, hist->seqNum, hist->pc);
 
-                    ras->pop(tid, hist->rasHistory);
+                    const PCStateBase *popv = ras->pop(tid, hist->rasHistory);
+                    if (auto *fi = chaosBpuFi()) {
+                        fi->observeRasPop(tid, hist->seqNum, hist->pc,
+                                          popv ? popv->instAddr() : 0,
+                                          ras->tos(tid), ras->depth(tid),
+                                          hist->rasHistory, "corrected");
+                    }
                 }
 
                 // A call has not pushed a return address to the RAS.
@@ -566,12 +691,22 @@ BPredUnit::squash(const InstSeqNum &squashed_sn,
                             squashed_sn, hist->seqNum, hist->pc,
                             *return_addr);
                     ras->push(tid, *return_addr, hist->rasHistory);
+                    if (auto *fi = chaosBpuFi()) {
+                        fi->observeRasPush(tid, hist->seqNum, hist->pc,
+                                           return_addr->instAddr(),
+                                           ras->tos(tid), ras->depth(tid),
+                                           hist->rasHistory);
+                    }
                 }
 
             // The branch was not taken but the RAS modified.
             } else if (!actually_taken && (hist->rasHistory != nullptr)) {
                 // The branch was not taken but the RAS was modified.
                 // Needs to be fixed.
+                if (auto *fi = chaosBpuFi()) {
+                    fi->observeRasRollback(tid, hist->seqNum, hist->pc,
+                                           hist->rasHistory);
+                }
                 ras->squash(tid, hist->rasHistory);
             }
         }

@@ -48,13 +48,47 @@ namespace gem5 {
       float bit_flip_prob, stuck_at_zero_prob, stuck_at_one_prob;
       int cycles_permament_fault_check;
       bool write_log;
-      std::string addr_mode;      // fixed | addr_map_sub (F5, §A.2)
-      Addr addr_xor_mask;         // addr_map_sub XOR mask
-      std::string protection_model; // none | secded (§4.2 DRAM ECC)
       uint64_t rng_seed;
       uint64_t max_faults;            // G5: 0 = unlimited; else cap
       uint64_t faults_injected_count; // G5: running count
       Addr target_start, target_end, target_size;
+
+      // §1.2 protection-aware modeling layer (N1 TRM Table 9-1 PROXY).
+      // DRAM = 'secded' (Huawei DDR ECC). applyProtection() runs BEFORE the
+      // write-back so an undo (Corrected) restores the original byte. Default
+      // "none" = raw upper bound = leave = escape, zero regression.
+      std::string protection_model;
+      enum class ProtectionOutcome { Raw, Corrected, Latent, SilentEscape };
+      static ProtectionOutcome stringToProtectionModel(const std::string &s);
+      const char* protectionOutcomeToString(CHAOSMem::ProtectionOutcome o);
+      // Post-injection protection: acts on the mutated `data` byte (by ref)
+      // before write-back. 1-bit secded -> undo (restore orig = Corrected);
+      // 2-bit -> poison-log + leave (Latent, no poison bit E3); >=3 -> Silent;
+      // none -> Raw (leave). Returns outcome; logs it.
+      ProtectionOutcome applyProtection(uint8_t &data, uint8_t mask,
+                                        uint8_t orig_byte, FaultType ft);
+
+      // §2.17 ECC-logic fault: if true, the fault corrupts the in-CHAOSMem
+      // SECDED syndrome (not the data) -> mis-correction / missed-detection.
+      bool ecc_logic_fault = false;
+      // §2.17 addr_map_sub (F5, Phase 4.6): the PA->DRAM-coordinate mapping
+      // is wrong — the WRITE lands at a different legal DRAM address
+      // (mis-positioned hit, bypassing all cache tags). attackMemory reads
+      // 8 bytes at the target addr and writes them at ANOTHER legal address
+      // in the same memory (a displaced write: consumers of the ORIGIN
+      // address read stale bytes, consumers of the WRONG address read the
+      // displaced data). E3 proxy: no real channel/rank/bank geometry —
+      // the 'legal coordinate' is simply another address in range.
+      bool addr_map_sub = false;
+      // §2.17 internal SECDED codec (8-byte data word + 1-byte syndrome).
+      // encode: syndrome = parity(data) (a toy 8-bit Hamming-like code).
+      // decode: recompute syndrome; XOR diff = error position. This is a
+      // SIMPLIFIED SECDED proxy (not a full Hamming matrix) — honest E3.
+      static uint8_t secdedSyndrome(const uint8_t *data8);
+      // §2.17 ecc_logic_fault injection: corrupt the syndrome bit (not data),
+      // then run decode -> may mis-correct (1-bit data err -> wrong value)
+      // or miss (2-bit err -> 'no error'). Returns true if applied.
+      bool applyEccLogicFault(uint8_t *data8, uint8_t xor_mask);
 
       EventFunctionWrapper attackEvent, periodicCheck;
       Tick first_tick, last_tick, ticks_permament_fault_check;
@@ -82,12 +116,6 @@ namespace gem5 {
         statistics::Scalar numStuckAtZero;
         statistics::Scalar numStuckAtOne;
         statistics::Scalar numPermanentFaults;
-        statistics::Scalar numPermanentReapplies;  // D3: re-applies per checkPermanent
-        statistics::Scalar numPermanentChecks;    // D3: checkPermanent invocations
-        statistics::Scalar numEccCorrected;        // §4.2 secded 1-bit corrected
-        statistics::Scalar numDetectedContained;  // §4.2 secded 2-bit contained
-        statistics::Scalar numLatent;              // §4.2 >=3-bit latent escape
-        statistics::Scalar numEccLogicMissed;      // §5.11 E: 1-bit error NOT corrected (corrector dead)
 
         CHAOSMemStats(statistics::Group *parent);
       };

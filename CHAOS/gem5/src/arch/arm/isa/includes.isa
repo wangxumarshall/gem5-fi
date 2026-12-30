@@ -109,6 +109,7 @@ output exec {{
 #include <cmath>
 
 #include "arch/arm/faults.hh"
+#include "cpu/o3/iex_fault.hh"
 #include "arch/arm/interrupts.hh"
 #include "arch/arm/isa.hh"
 #include "arch/arm/htm.hh"

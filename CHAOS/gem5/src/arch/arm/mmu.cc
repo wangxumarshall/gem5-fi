@@ -47,6 +47,13 @@
 #include "arch/arm/stage2_lookup.hh"
 #include "arch/arm/table_walker.hh"
 #include "arch/arm/tlb.hh"
+// [MDSPEC][H2] TLB translate unified event: reached through the static
+// instance (CHAOSCache precedent — the MMU has no CPU pointer).
+#include "cpu/o3/MMUPropagation/MMUPropagation.hh"
+#include <cstdlib>
+#include <cxxabi.h>
+#include <sstream>
+#include <typeinfo>
 #include "arch/arm/tlbi_op.hh"
 #include "arch/arm/types.hh"
 #include "debug/MMU.hh"
@@ -203,6 +210,66 @@ MMU::invalidateMiscReg()
     s2State.computeAddrTop.flush();
 }
 
+namespace {
+
+// [MMU-TRACE v1] Demangled TLBI operation class name.
+std::string
+mmuTlbiOpName(const TLBIOp &op)
+{
+    int status = 0;
+    char *demangled = abi::__cxa_demangle(typeid(op).name(), nullptr, nullptr,
+                                          &status);
+    std::string out;
+    if (status == 0 && demangled) {
+        out = demangled;
+        const size_t pos = out.rfind("::");
+        if (pos != std::string::npos)
+            out = out.substr(pos + 2);
+    } else {
+        out = "TLBI";
+    }
+    std::free(demangled);
+    return out;
+}
+
+const char *
+mmuModeName(BaseMMU::Mode mode)
+{
+    switch (mode) {
+      case BaseMMU::Read:    return "Read";
+      case BaseMMU::Write:   return "Write";
+      case BaseMMU::Execute: return "Execute";
+      default:               return "Unknown";
+    }
+}
+
+} // anonymous namespace
+
+uint64_t
+MMU::beginTlbiTrace(const TLBIOp &tlbi_op)
+{
+    MMUPropagation *const prop = MMUPropagation::instance();
+    if (!prop || !prop->mmuTraceEnabled())
+        return 0;
+    const uint64_t id = prop->mmuNewTlbiId();
+    prop->mmuNoteTlbiIssue(id, mmuTlbiOpName(tlbi_op).c_str(),
+                           tlbi_op.stage1Flush(), tlbi_op.stage2Flush());
+    auto set_id = [&](const auto &tlbs) {
+        for (auto *tlb : tlbs) {
+            if (tlb)
+                static_cast<TLB *>(tlb)->chaosTlbiId = id;
+        }
+    };
+    set_id(instruction);
+    set_id(data);
+    set_id(unified);
+    if (itbStage2)
+        itbStage2->chaosTlbiId = id;
+    if (dtbStage2)
+        dtbStage2->chaosTlbiId = id;
+    return id;
+}
+
 void
 MMU::flush(const TLBIOp &tlbi_op)
 {
@@ -218,6 +285,9 @@ MMU::flush(const TLBIOp &tlbi_op)
 void
 MMU::flushStage1(const TLBIOp &tlbi_op)
 {
+    // TLBI VA/ASID ops call flushStage1 directly (tlbi_op.cc); the trace id
+    // must be allocated here, not only in MMU::flush.
+    beginTlbiTrace(tlbi_op);
     for (auto tlb : instruction) {
         static_cast<TLB*>(tlb)->flush(tlbi_op);
     }
@@ -232,6 +302,7 @@ MMU::flushStage1(const TLBIOp &tlbi_op)
 void
 MMU::flushStage2(const TLBIOp &tlbi_op)
 {
+    beginTlbiTrace(tlbi_op);
     itbStage2->flush(tlbi_op);
     dtbStage2->flush(tlbi_op);
 }
@@ -239,6 +310,7 @@ MMU::flushStage2(const TLBIOp &tlbi_op)
 void
 MMU::iflush(const TLBIOp &tlbi_op)
 {
+    beginTlbiTrace(tlbi_op);
     for (auto tlb : instruction) {
         static_cast<TLB*>(tlb)->flush(tlbi_op);
     }
@@ -250,6 +322,7 @@ MMU::iflush(const TLBIOp &tlbi_op)
 void
 MMU::dflush(const TLBIOp &tlbi_op)
 {
+    beginTlbiTrace(tlbi_op);
     for (auto tlb : data) {
         static_cast<TLB*>(tlb)->flush(tlbi_op);
     }
@@ -649,6 +722,89 @@ MMU::checkPermissions64(TlbEntry *te, const RequestPtr &req, Mode mode,
     } else {
         std::tie(grant, grant_read) = s1PermBits64(te, req, mode, tc, state,
             (!is_write && !is_fetch), is_write, is_fetch);
+    }
+
+    // [MMU-TRACE v1] Record the computed grant decision before the fault
+    // branch. Observation only; the decision is unchanged.
+    if (MMUPropagation *const prop = MMUPropagation::instance()) {
+        if (prop->mmuTraceEnabled())
+            prop->mmuNotePermission(req, vaddr_tainted, grant,
+                                    mmuModeName(mode), state.isStage2);
+    }
+
+    // [MMU-PHASE3 / M07] Permission-grant decision inversion. Stage-1 only:
+    // when the untouched permission evaluation above just denied the target
+    // access, the one-shot M07 event flips the decision to grant and skips
+    // the Permission Fault branch below. The translated PA is unchanged.
+    // mmuNotePermission has already observed the REAL (deny) decision; the
+    // activation event records the inversion explicitly and never feeds back
+    // into the evaluation.
+    if (!grant) {
+        if (MMUPropagation *const m07_prop =
+                MMUPropagation::instance()) {
+            if (m07_prop->mmuFaultModelIs("M07") && !state.isStage2) {
+                const uint64_t m07_seq = req->hasInstSeqNum()
+                    ? req->getReqInstSeqNum() : 0;
+                const char *const m07_mode =
+                    is_atomic ? "Atomic" : mmuModeName(mode);
+                if (m07_prop->mmuTargetKeyMatch(vaddr_tainted, te->asid,
+                        (uint16_t)te->vmid, te->N,
+                        (unsigned)te->regime, (unsigned)te->ss,
+                        nullptr, -1, m07_mode) &&
+                        m07_prop->mmuTargetSeqMatch(m07_seq) &&
+                        m07_prop->mmuEligibleEvent(7, {
+                            {"va", std::to_string(vaddr_tainted)},
+                            {"asid", std::to_string(te->asid)},
+                            {"vmid", std::to_string((unsigned)te->vmid)},
+                            {"mode", m07_mode},
+                            {"permission_before", "false"},
+                            {"dyn_inst_seq", std::to_string(m07_seq)},
+                        })) {
+                    // A warm TLB hit has no miss-triggered transaction, so
+                    // create the consumer transaction that owns this access
+                    // before activating (0 when tracing is off).
+                    uint64_t m07_tid =
+                        m07_prop->mmuTxnForSeqVa(m07_seq, vaddr_tainted);
+                    if (!m07_tid && m07_seq == 0) {
+                        // [W5X3-OBS] Instruction-side (Execute) activation
+                        // carries no DynInst seq.  Join the open synthetic
+                        // fetch transaction by VA so the activation is
+                        // causally linked (translation_id) to the same
+                        // translation_result / Execute lsu_request instead of
+                        // relying on a co-temporal tick match.  Observation-
+                        // only: the grant inversion below is unchanged.
+                        m07_tid = m07_prop->mmuTxnForVa(vaddr_tainted);
+                    }
+                    if (!m07_tid) {
+                        m07_tid = m07_prop->mmuBeginConsumerTranslation(
+                            m07_seq, vaddr_tainted, m07_mode, false,
+                            state.asid, state.vmid,
+                            (unsigned)state.currRegime,
+                            (unsigned)state.securityState);
+                    }
+                    const uint64_t m07_ptag = m07_prop->mmuFaultActivate(
+                        "M07", "mmu_checkPermissions64", m07_tid, m07_seq,
+                        vaddr_tainted,
+                        {
+                         {"permission_before", "false"},
+                         {"permission_after", "true"},
+                         {"mode", m07_mode},
+                         {"stage", "1"},
+                         {"asid", std::to_string(te->asid)},
+                         {"vmid", std::to_string((unsigned)te->vmid)},
+                         {"regime", MMUPropagation::mmuRegimeName(
+                             (unsigned)te->regime)},
+                         {"security_state",
+                             MMUPropagation::mmuSecurityStateName(
+                                 (unsigned)te->ss)},
+                        });
+                    // Invert ONLY on a real one-shot activation; otherwise
+                    // the normal Permission Fault is taken.
+                    if (m07_ptag)
+                        grant = true;
+                }
+            }
+        }
     }
 
     if (!grant) {
@@ -1129,7 +1285,7 @@ MMU::translateMmuOn(ThreadContext* tc, const RequestPtr &req, Mode mode,
                 // abort regardless of sctlr.a
                 stats.alignFaults++;
                 bool is_write  = (mode == Write);
-                return std::make_shared<DataAbort>(
+                fault = std::make_shared<DataAbort>(
                     vaddr_tainted,
                     DomainType::NoAccess, is_write,
                     ArmFault::AlignmentFault, state.isStage2,
@@ -1138,8 +1294,103 @@ MMU::translateMmuOn(ThreadContext* tc, const RequestPtr &req, Mode mode,
 
         if (fault == NoFault)
             fault = testAndFinalize(req, tc, mode, te, state);
+
+        // [MMU-PHASE3 / M08] Final request-PA corruption. This runs ONLY
+        // after a complete translation AND a successful permission /
+        // alignment check, and it changes ONLY the outgoing Request's
+        // physical address. The TLB entry, its PFN and the page-table PTE
+        // stay correct (old_pfn == new_pfn is recorded as proof).
+        if (fault == NoFault) {
+            MMUPropagation *const pa_prop =
+                MMUPropagation::instance();
+            if (pa_prop && pa_prop->mmuFaultModelIs("M08")) {
+                const uint64_t pa_seq = req->hasInstSeqNum()
+                    ? req->getReqInstSeqNum() : 0;
+                // A translation whose instruction was already squashed is
+                // wrong-path: its request PA is never consumed, so spending
+                // the one-shot injection there would mask a real context
+                // (observed for M08 R02-R04). Wait for the first live
+                // translation of the target instead.
+                if (!pa_prop->mmuSeqSquashed(pa_seq) &&
+                        pa_prop->mmuTargetSeqMatch(pa_seq) &&
+                        pa_prop->mmuTargetKeyMatch(vaddr, te->asid,
+                            (uint16_t)te->vmid, te->N,
+                            (unsigned)te->regime, (unsigned)te->ss,
+                            nullptr, -1, mmuModeName(mode))) {
+                    const Addr new_pa = pa ^ pa_prop->mmuM08PaXorMask();
+                    if (new_pa >= pa_prop->mmuPaDomainLo() &&
+                            new_pa < pa_prop->mmuPaDomainHi() &&
+                            pa_prop->mmuEligibleEvent(8, {
+                                {"va", std::to_string(vaddr)},
+                                {"asid", std::to_string(te->asid)},
+                                {"vmid", std::to_string((unsigned)te->vmid)},
+                                {"old_pa", std::to_string(pa)},
+                                {"new_pa", std::to_string(
+                                    pa ^ pa_prop->mmuM08PaXorMask())},
+                                {"tlb_entry_id",
+                                    std::to_string(te->chaosEntryId)},
+                                {"page_size_n", std::to_string(te->N)},
+                                {"mode", mmuModeName(mode)},
+                            })) {
+                        const auto hexs = [](Addr v) {
+                            std::ostringstream os;
+                            os << "0x" << std::hex << v;
+                            return os.str();
+                        };
+                        pa_prop->mmuFaultActivate("M08",
+                            "mmu_translate_set_paddr", 0, pa_seq, vaddr,
+                            {
+                             {"old_pa", hexs(pa)},
+                             {"new_pa", hexs(new_pa)},
+                             {"pa", hexs(new_pa)},
+                             {"request_pa_before", hexs(pa)},
+                             {"request_pa_after", hexs(new_pa)},
+                             {"old_pfn", hexs(te->pfn)},
+                             {"new_pfn", hexs(te->pfn)},
+                             {"tlb_entry_id",
+                                 std::to_string(te->chaosEntryId)},
+                             {"entry_generation",
+                                 std::to_string(te->chaosEntryGeneration)},
+                             {"page_size_n", std::to_string(te->N)},
+                             {"stage", state.isStage2 ? "2" : "1"},
+                             {"mode", mmuModeName(mode)},
+                            });
+                        req->setPaddr(new_pa);
+                    }
+                }
+            }
+        }
     }
 
+    // [MDSPEC][T-series] Close an injected lookup only after the MMU has
+    // materialized the effective PA and run permission/alignment checks.
+    // A delayed walk is intentionally left pending; T08-a closes itself at
+    // the observed drop point because no completion callback can follow.
+    if (!delay) {
+        MMUPropagation *tlb_prop = MMUPropagation::instance();
+        if (tlb_prop && req && req->hasVaddr()) {
+            tlb_prop->noteTlbTranslationResult(
+                req->hasInstSeqNum() ? req->getReqInstSeqNum() : 0,
+                vaddr, req->hasPaddr(), req->hasPaddr() ? req->getPaddr() : 0,
+                fault != NoFault ? fault->name() : "NoFault");
+
+            // [MMU-TRACE v1] Materialized translation result + outgoing LSU
+            // request. TLB entry fields are the real selected entry.
+            if (tlb_prop->mmuTraceEnabled() && isCompleteTranslation(te)) {
+                tlb_prop->mmuNoteTranslationResult(
+                    req, vaddr,
+                    req->hasPaddr() ? req->getPaddr() : 0, req->hasPaddr(),
+                    fault != NoFault ? fault->name() : "NoFault", te->pfn,
+                    te->N, (uint8_t)te->mtype, te->shareable, te->innerAttrs,
+                    te->outerAttrs, te->nonCacheable, te->xn, te->ap,
+                    te->chaosEntryId, te->chaosEntryGeneration);
+                if (fault == NoFault && req->hasPaddr())
+                    tlb_prop->mmuNoteLsuRequest(
+                        req, vaddr, req->getPaddr(), mmuModeName(mode),
+                        mode == Execute, true);
+            }
+        }
+    }
     return fault;
 }
 
@@ -1293,8 +1544,75 @@ MMU::translateTiming(const RequestPtr &req, ThreadContext *tc,
 
     assert(translation);
 
-    translateComplete(req, tc, translation, mode, tran_type,
-        stage2, state);
+    // [MDSPEC][H2] unified tlb_translate event (spec sheet 9, 39-RunID
+    // family: L2 — the fragment leaves for VA→PA translation). THIS is the
+    // SE+FS funnel (lsq.cc sendFragmentToTranslation calls it directly);
+    // SE translates via translateSe and NEVER reaches TLB::lookup
+    // (tlb.cc:173 comment) — so this is the only translate node an SE run
+    // can see. Emitted ONLY for fault-correlated requests (spec sheet 11:
+    // propagation stream). pa stays empty at entry (translation not yet
+    // done — honest pending; PA materialization is covered by the resp
+    // node). tlb.cc lookup / table_walker.cc walk+refill nodes are FS-only
+    // paths — deferred to the FS TLB track (W4 workload BLOCKED), NOT
+    // silently skipped.
+    {
+        MMUPropagation *h2_prop = MMUPropagation::instance();
+        if (h2_prop && req && req->hasVaddr() && req->hasInstSeqNum()) {
+            const char *h2_corr = nullptr;   // [R4-1-review-I1]
+            const uint64_t h2_ptag = h2_prop->correlateRequest(
+                req->getReqInstSeqNum(), req->getVaddr(),
+                req->getSize(), &h2_corr);
+            if (h2_ptag) {
+                std::ostringstream h2_hex;
+                h2_hex << std::hex << req->getVaddr();
+                h2_prop->notePropEvt("tlb_translate", {
+                    {"fault_id", std::to_string(h2_ptag)},
+                    {"corr", h2_corr ? h2_corr : ""},
+                    {"dyn_inst_seq", std::to_string(req->getReqInstSeqNum())},
+                    {"request_id", std::to_string(req->getReqInstSeqNum())},
+                    {"va", h2_hex.str()},
+                });
+            }
+        }
+    }
+
+    // [MDSPEC][H2-fix] Capture the translation fault — A01 POST pilot
+    // root cause: a01_bit corrupts the startup store's vaddr to an
+    // UNMAPPED address in 5/5 samples → translation faults → write()
+    // never called → SQ entry empty ("Fault on Store, Size = 0" debug
+    // evidence) → store never reaches L3. The translation fault IS the
+    // detection/containment point — emit tlb_fault so the chain gets
+    // L2 detection evidence instead of an honest but uninformative
+    // "unknown beyond L2".
+    const Fault h2_fault = translateComplete(req, tc, translation, mode,
+        tran_type, stage2, state);
+    if (h2_fault != NoFault) {
+        MMUPropagation *h2f = MMUPropagation::instance();
+        if (h2f && req && req->hasVaddr() && req->hasInstSeqNum()) {
+            const char *h2f_corr = nullptr;   // [R4-1-review-I1]
+            const uint64_t h2f_ptag = h2f->correlateRequest(
+                req->getReqInstSeqNum(), req->getVaddr(),
+                req->getSize(), &h2f_corr);
+            if (h2f_ptag) {
+                std::ostringstream h2f_hex;
+                h2f_hex << std::hex << req->getVaddr();
+                h2f->notePropEvt("tlb_fault", {
+                    {"fault_id", std::to_string(h2f_ptag)},
+                    {"corr", h2f_corr ? h2f_corr : ""},
+                    {"dyn_inst_seq", std::to_string(req->getReqInstSeqNum())},
+                    {"request_id", std::to_string(req->getReqInstSeqNum())},
+                    {"va", h2f_hex.str()},
+                    {"outcome", h2_fault->name()},
+                    // detection_layer=Hardware：MMU 检测到无效地址。
+                    // contained 不在此预定——终局（Contained/Crash/Handled）
+                    // 由 chain_end + runner/oracle 离线 join 决定（规格：
+                    // 不得推断）。空 = pending offline join。
+                    {"detection_layer", "Hardware"},
+                    {"contained", ""},
+                });
+            }
+        }
+    }
 }
 
 Fault
@@ -1700,8 +2018,57 @@ MMU::getTE(TlbEntry **te, const RequestPtr &req, ThreadContext *tc, Mode mode,
         vaddr = vaddr_tainted;
     }
 
+    // [MDSPEC][R4-4] Publish this translation's Request identity to the
+    // target TLB for the duration of the lookup so the CHAOSArmTLB hook
+    // inside TLB::lookup can bind the fault chain to the request whose
+    // translation consumed the corrupted entry (seq-PRIMARY correlation).
+    // Cleared right after — every other TLB::lookup path (table walker's
+    // mmu->lookup, MMU::translateFunctional) has no RequestPtr and must
+    // honestly see 0. getTE is the only lookup caller that owns the req.
+    // [MMU-TRACE v1] Trace only translations that actually miss the L1 TLB.
+    // The miss-triggered transaction is created inside TLB::lookup (warm-hit
+    // repetitions therefore emit nothing); its identity is read back here
+    // and carried into the walk / result / LSU / commit chain.
+    MMUPropagation *const mmu_prop = MMUPropagation::instance();
+    uint64_t mmu_tid = 0;
+    uint64_t mmu_uid = 0;
+
+    TLB *const chaos_lookup_tlb = getTlb(mode, state.isStage2);
+    // [MMU-TRACE v4] An Execute-mode fetch Request carries no dynamic-
+    // instruction sequence. Mint ONE synthetic, reserved-namespace identity
+    // for this translation so the miss-triggered trace transaction (and thus
+    // the whole walk -> fill -> insert -> result chain) is joined. The id is
+    // reused by the post-walk re-lookup below. It is pure observation:
+    // mmuNewSyntheticSeq returns 0 when the trace is off or vaddr is outside
+    // --prop_mmu_va_lo/hi, and it is published only through the dedicated
+    // TLB trace field (chaosLookupSyntheticSeq), never through
+    // chaosLookupReqSeq, so no fault-model gate or translation result can
+    // observe it.
+    uint64_t chaos_synthetic_seq = 0;
+    if (!req->hasInstSeqNum() && mode == Execute && mmu_prop)
+        chaos_synthetic_seq = mmu_prop->mmuNewSyntheticSeq(vaddr);
+    if (chaos_lookup_tlb) {
+        chaos_lookup_tlb->chaosLookupReqSeq =
+            req->hasInstSeqNum() ? req->getReqInstSeqNum() : 0;
+        chaos_lookup_tlb->chaosLookupReqSize = req->getSize();
+        chaos_lookup_tlb->chaosLookupSyntheticSeq = chaos_synthetic_seq;
+        chaos_lookup_tlb->chaosMmuTranslationId = mmu_tid;
+        chaos_lookup_tlb->chaosMmuUniqueReqId = mmu_uid;
+    }
+
     *te = lookup(vaddr, state.asid, state.vmid, ss, false,
                  false, regime, state.isStage2, mode);
+
+    if (chaos_lookup_tlb) {
+        mmu_tid = chaos_lookup_tlb->chaosMmuTranslationId;
+        mmu_uid = chaos_lookup_tlb->chaosMmuUniqueReqId;
+        chaos_lookup_tlb->chaosLookupReqSeq = 0;
+        chaos_lookup_tlb->chaosLookupReqSize = 0;
+        chaos_lookup_tlb->chaosLookupSyntheticSeq = 0;
+        chaos_lookup_tlb->chaosMmuTranslationId = 0;
+        chaos_lookup_tlb->chaosMmuUniqueReqId = 0;
+    }
+    (void)mmu_prop;
 
     if (!isCompleteTranslation(*te)) {
         if (req->isPrefetch()) {
@@ -1720,18 +2087,40 @@ MMU::getTE(TlbEntry **te, const RequestPtr &req, ThreadContext *tc, Mode mode,
                 vaddr_tainted, state.asid, state.vmid);
 
         Fault fault;
+        if (walker && mmu_tid)
+            walker->setChaosMmuContext(mmu_tid, mmu_uid);
         fault =
             walker->walk(req, tc, state.asid, state.vmid, mode, translation,
                          timing, functional, ss, ipaspace, tran_type,
                          state.stage2DescReq, state.isStage2, *te);
+        if (walker && mmu_tid)
+            walker->setChaosMmuContext(0, 0);
 
         // for timing mode, return and wait for table walk,
         if (timing || fault != NoFault) {
             return fault;
         }
 
+        // [MDSPEC][R4-4] same bracket for the post-walk re-lookup
+        if (chaos_lookup_tlb) {
+            chaos_lookup_tlb->chaosLookupReqSeq =
+                req->hasInstSeqNum() ? req->getReqInstSeqNum() : 0;
+            chaos_lookup_tlb->chaosLookupReqSize = req->getSize();
+            // Reuse the SAME synthetic identity; the miss transaction (and
+            // its completion) belongs to one fetch translation.
+            chaos_lookup_tlb->chaosLookupSyntheticSeq = chaos_synthetic_seq;
+            chaos_lookup_tlb->chaosMmuTranslationId = mmu_tid;
+            chaos_lookup_tlb->chaosMmuUniqueReqId = mmu_uid;
+        }
         *te = lookup(vaddr, state.asid, state.vmid, ss,
                      true, false, regime, state.isStage2, mode);
+        if (chaos_lookup_tlb) {
+            chaos_lookup_tlb->chaosLookupReqSeq = 0;
+            chaos_lookup_tlb->chaosLookupReqSize = 0;
+            chaos_lookup_tlb->chaosLookupSyntheticSeq = 0;
+            chaos_lookup_tlb->chaosMmuTranslationId = 0;
+            chaos_lookup_tlb->chaosMmuUniqueReqId = 0;
+        }
         assert(*te);
     }
     return NoFault;

@@ -88,18 +88,25 @@ class Process;
 // lsq_unit.cc can reach it via the cpu pointer it already holds. nullptr
 // when no injector is attached → the lsq_unit call site short-circuits.
 class CHAOSLSQFwd;
-class CHAOSIQ;
+class CHAOSExec;  // §2.12 integer execution-unit injector (forward decl)
+class CHAOSFPU;  // §2.6 FP/vector execution-unit injector (forward decl)
+class CHAOSL1DForward;  // §2.7 post-check-escape injector (forward decl)
+class CHAOSMD04;       // MD04 memory-dependency violation miss (forward decl)
+class CHAOSAddrPath;    // §2.4 AGU address-path injector (forward decl)
+class CHAOSDecode;      // §2.14 decode-unit injector (forward decl)
+// [LSU][OBS-L3] real L3 propagation tracer (observation-only, forward decl)
+class CHAOSPropagation;
+class CHAOSCommitTrace; // FIX-B v2 commit tracer (squash observation)
+class CHAOSIQ;         // ISU formal injector/tracer
+class CHAOSROBFault;   // ROB/Commit formal experiment (round-2 observers)
+// LSU v3.2.10 LQ04: Load-Queue entry lifetime injector (forward decl).
+// MUST stay at gem5 namespace scope: an inline `class CHAOSLQ04` inside
+// o3::CPU would declare the unrelated gem5::o3::CHAOSLQ04 and leave the
+// member incomplete in every TU that includes cpu.hh first (lsq_unit.cc).
+class CHAOSLQ04;
 
-// Forward declaration of the address-path fault injector (P-D2, defined in
-// src/cpu/o3/CHAOSAddrPath/). Same self-attach pattern: the CPU holds a
-// pointer so lsq.cc sendFragmentToTranslation can reach it. nullptr when no
-// injector is attached → the call site short-circuits.
-class CHAOSAddrPath;
-
-// Forward declaration of the FSU writeback-path fault injector (§5.6,
-// defined in src/cpu/o3/CHAOSFPU/). Self-attach pattern: DynInst::
-// setRegOperand reaches it via cpu->chaosFPUHook. nullptr → short-circuit.
-class CHAOSFPU;
+// Forward declaration of the IDU 5-model deterministic injector.
+class CHAOSIDUFI;
 
 namespace o3
 {
@@ -387,8 +394,9 @@ class CPU : public BaseCPU
     void removeFrontInst(const DynInstPtr &inst);
 
     /** Remove all instructions that are not currently in the ROB.
-     *  There's also an option to not squash delay slot instructions.*/
-    void removeInstsNotInROB(ThreadID tid);
+     *  `branch_seq` is the squashing branch's sequence number, forwarded to
+     *  the IFU decode-squash trace hook. */
+    void removeInstsNotInROB(ThreadID tid, InstSeqNum branch_seq = 0);
 
     /** Remove all instructions younger than the given sequence number. */
     void removeInstsUntil(const InstSeqNum &seq_num, ThreadID tid);
@@ -491,24 +499,63 @@ class CPU : public BaseCPU
     PerThreadUnifiedRenameMap &frontRenameMap() { return renameMap; }
     PerThreadUnifiedRenameMap &commitRenameMapAccess() { return commitRenameMap; }
     UnifiedFreeList &physFreeList() { return freeList; }
-    /** CHAOSROB accessor (S1-4): exposes the ROB for an external fault injector
-     *  to reach readHeadInst (exc_suppress / entry_bitflip on the about-to-
-     *  commit DynInst). Same pattern as physRegFile(). */
-    ROB &robAccess() { return rob; }
-    /** CHAOSROB spec_leak accessor (S6-4): exposes Rename so the injector
-     *  can hook doSquash's freelist return (skip freeingInProgress push
-     *  = retain wrong-path PRF write). Same pattern as robAccess(). */
-    Rename &renameAccess() { return rename; }
-    /** CHAOSBPU accessor (S8-4): exposes fetch's BAC for injector
-     *  self-attach. Same pattern as renameAccess(). */
-    BAC &bacAccess() { return *(fetch.getBAC()); }
+    /** §2.3 CHAOSROB accessor (the injector self-attaches via setChaosROB). */
+    ROB &o3ROB() { return rob; }
+    /** §2.5 CHAOSIQ accessor (reaches IEW.instQueue). */
+    IEW &o3IEW() { return iew; }
+    /** §2.13 CHAOSBPU accessor (reaches BAC.bpu / BAC.chaosBPU). */
+    BAC &o3BAC() { return bac; }
+    /** §2.18 CHAOSRAS accessor (reaches Commit.chaosRAS). */
+    Commit &o3Commit() { return commit; }
 
-    /** CHAOSIQ wake-hook (S8-1 wake_omit/wake_phase F6): issue-queue
-     *  wake-dependents injector. Self-attach (ctor sets it);
-     *  inst_queue.cc's wakeDependents checks it per dependent. Nullptr
-     *  when no injector / non-wake mode. Same pattern as lsqFwd. */
-    class CHAOSIQ *chaosIQ = nullptr;
+    // ISU 5x3 formal injector: set by CHAOSIQ::startup(). The IQ owns its
+    // own pointer; this CPU-level pointer lets DynInst::execute, IEW
+    // writeback and Commit reach the same injector for lifecycle evidence.
+    CHAOSIQ *chaosIQ = nullptr;
     void setChaosIQ(CHAOSIQ *p) { chaosIQ = p; }
+
+    // §2.12 CHAOSExec: raw pointer to the integer-exec fault injector. Set
+    // by the injector's startup() (setChaosExec(this)). nullptr = no injection.
+    CHAOSExec *chaosExec = nullptr;
+    void setChaosExec(CHAOSExec *p) { chaosExec = p; }
+    // §2.6 CHAOSFPU: raw pointer to the FP/vector-exec fault injector.
+    CHAOSFPU *chaosFPU = nullptr;
+    void setChaosFPU(CHAOSFPU *p) { chaosFPU = p; }
+    // §2.7 CHAOSL1DForward: raw pointer to the post-check-escape injector.
+    CHAOSL1DForward *chaosL1DFwd = nullptr;
+    void setChaosL1DFwd(CHAOSL1DForward *p) { chaosL1DFwd = p; }
+    // MD04: raw pointer to the memory-dependency violation-miss injector.
+    CHAOSMD04 *chaosMD04 = nullptr;
+    void setChaosMD04(CHAOSMD04 *p) { chaosMD04 = p; }
+    // §2.4 CHAOSAddrPath: raw pointer to the AGU address-path injector.
+    CHAOSAddrPath *chaosAddrPath = nullptr;
+    void setChaosAddrPath(CHAOSAddrPath *p) { chaosAddrPath = p; }
+    // LSU W4 PRE hook (W1 ⑦): pushRequest entry = AGU raw output, before
+    // split/Request construction (A04/A05/A06/A08 family).
+    CHAOSAddrPath *chaosAddrPathPre = nullptr;
+    void setChaosAddrPathPre(CHAOSAddrPath *p) { chaosAddrPathPre = p; }
+    // [LSU][OBS-L3] CHAOSPropagation: raw pointer to the READ-ONLY L3
+    // propagation tracer. Set by the tracer's startup()
+    // (setChaosPropagation(this)); the LSQ-side hooks (lsq.cc pushRequest /
+    // sendFragmentToTranslation, lsq_unit.cc completeDataAccess) reach it
+    // through the cpu pointer they already hold. nullptr = no tracer
+    // (zero regression).
+    CHAOSPropagation *chaosPropagation = nullptr;
+    void setChaosPropagation(CHAOSPropagation *p) { chaosPropagation = p; }
+    // §2.14 CHAOSDecode: raw pointer to the decode-unit injector.
+    CHAOSDecode *chaosDecode = nullptr;
+    void setChaosDecode(CHAOSDecode *p) { chaosDecode = p; }
+    // FIX-B (L3 squash observation): raw pointer to the v2 commit tracer,
+    // set by CHAOSCommitTrace::startup() when v2 is on, so ROB::doSquash
+    // can emit '# squash' events. nullptr = no observation (zero cost).
+    CHAOSCommitTrace *chaosCommitTraceV2 = nullptr;
+    void setChaosCommitTraceV2(CHAOSCommitTrace *p) { chaosCommitTraceV2 = p; }
+    // ROB/Commit formal experiment (round-2 passive observers): raw pointer,
+    // set by CHAOSROBFault::startup(), so the cross-module observer hooks
+    // (getArchReg / Fetch / ROB::doSquash / Rename / IEW::squash) can reach
+    // the read-only observer. nullptr = no observation (zero cost).
+    CHAOSROBFault *chaosROBFault = nullptr;
+    void setChaosROBFault(CHAOSROBFault *p) { chaosROBFault = p; }
 
     /** CHAOSLSQFwd hook: store->load forwarding-path injector. Set externally
      *  (from a config script) so lsq_unit.cc can reach it via the cpu pointer
@@ -518,24 +565,17 @@ class CPU : public BaseCPU
     void setLSQFwd(CHAOSLSQFwd *p) { lsqFwd = p; }
     CHAOSLSQFwd *getLSQFwd() const { return lsqFwd; }
 
-    /** CHAOSAddrPath hook: address-path (P-D2) injector. Same self-attach
-     *  pattern as lsqFwd — the injector's constructor sets cpu->addrPath =
-     *  this, so lsq.cc sendFragmentToTranslation can reach it via the cpu
-     *  pointer. Nullptr → call site short-circuits. See src/cpu/o3/CHAOSAddrPath/. */
-    class CHAOSAddrPath *addrPath = nullptr;
-    void setAddrPath(CHAOSAddrPath *p) { addrPath = p; }
-    CHAOSAddrPath *getAddrPath() const { return addrPath; }
+    /** CHAOSLQ04 hook: Load-Queue entry lifetime injector (LSU v3.2.10
+     *  LQ04). Self-attaches at startup() (cpu->chaosLQ04 = this); the
+     *  lsq_unit.cc executeLoad tail calls maybeSelect after a load's
+     *  request is issued. Nullptr when no injector is attached → the call
+     *  site short-circuits. See src/cpu/o3/CHAOSLQ04/. */
+    CHAOSLQ04 *chaosLQ04 = nullptr;
+    void setChaosLQ04(CHAOSLQ04 *p) { chaosLQ04 = p; }
 
-    /** CHAOSFPU writeback-path hook (§5.6 FSU data path): the injector
-     *  self-attaches here; DynInst::setRegOperand calls
-     *  chaosFPUHook->maybeCorruptWriteback(reg, val) BEFORE the value is
-     *  written to the PhysReg — the true FSU result corruption point (the
-     *  old ROB-head corruptResultRegVal was too late: by the time an inst
-     *  reaches the ROB head its result has been popped, observed 0/5089
-     *  hits on gemm_double). Nullptr → short-circuit. CHAOSFPU lives in
-     *  ::gem5 (NOT o3), so fully qualify. */
-    class ::gem5::CHAOSFPU *chaosFPUHook = nullptr;
-    void setChaosFPUHook(::gem5::CHAOSFPU *p) { chaosFPUHook = p; }
+    /** CHAOS IDU: O3 IDU 5-model deterministic injector (M001-M005). */
+    CHAOSIDUFI *chaosIDU = nullptr;
+    void setChaosIDU(CHAOSIDUFI *p) { chaosIDU = p; }
 
     /** Enum to give each stage a specific index, so when calling
      *  activateStage() or deactivateStage(), they can specify which stage

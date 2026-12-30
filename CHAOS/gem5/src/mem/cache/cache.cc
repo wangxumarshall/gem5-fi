@@ -44,12 +44,15 @@
  * Cache definitions.
  */
 
+#include "cpu/o3/MMUPropagation/MMUPropagation.hh"
 #include "mem/cache/cache.hh"
+#include "mem/cache/cache_fi.hh"
 
 #include <cassert>
 
 #include "base/compiler.hh"
 #include "base/logging.hh"
+#include "cpu/o3/chaos_lsu_trigger.hh"  // LSU W2 F6 event source (DirtyEviction)
 #include "base/trace.hh"
 #include "base/types.hh"
 #include "debug/Cache.hh"
@@ -162,6 +165,14 @@ bool
 Cache::access(PacketPtr pkt, CacheBlk *&blk, Cycles &lat,
               PacketList &writebacks)
 {
+    // [MMU-TRACE v3] MMU-scoped cache request observation. Only a demand
+    // access whose Request carries an MMU transaction's dyn_inst_seq emits;
+    // unrelated traffic is untouched. Read-only.
+    if (MMUPropagation *const mp = MMUPropagation::instance()) {
+        if (pkt)
+            mp->mmuNoteCacheEvent("cache_request", name(), pkt, false);
+    }
+
 
     if (pkt->req->isUncacheable()) {
         assert(pkt->isRequest());
@@ -184,7 +195,10 @@ Cache::access(PacketPtr pkt, CacheBlk *&blk, Cycles &lat,
         return false;
     }
 
-    return BaseCache::access(pkt, blk, lat, writebacks);
+    const bool hit = BaseCache::access(pkt, blk, lat, writebacks);
+    if (auto *mp = MMUPropagation::instance())
+        mp->mmuNoteCacheEvent("cache_lookup", name(), pkt, hit);
+    return hit;
 }
 
 void
@@ -796,6 +810,8 @@ Cache::serviceMSHRTargets(MSHR *mshr, const PacketPtr pkt, CacheBlk *blk)
             // either); otherwise we use the packet data.
             if (blk && blk->isValid() &&
                 (!mshr->isForward || !pkt->hasData())) {
+                cacheFiOnMshrService(name().c_str(), tgt_pkt, blk, true,
+                                     blkSize);
                 satisfyRequest(tgt_pkt, blk, true, mshr->hasPostDowngrade());
 
                 // How many bytes past the first request is this one
@@ -850,6 +866,8 @@ Cache::serviceMSHRTargets(MSHR *mshr, const PacketPtr pkt, CacheBlk *blk)
                 // responseLatency with no extra penalties.
                 completion_time = clockEdge(responseLatency);
             } else {
+                cacheFiOnMshrService(name().c_str(), tgt_pkt, blk, false,
+                                     blkSize);
                 if (is_invalidate && blk && blk->isValid()) {
                     // We are about to send a response to a cache above
                     // that asked for an invalidation; we need to
@@ -962,8 +980,14 @@ Cache::serviceMSHRTargets(MSHR *mshr, const PacketPtr pkt, CacheBlk *blk)
 PacketPtr
 Cache::evictBlock(CacheBlk *blk)
 {
+    // LSU W2 F6 event source (09 §2.1 map): dirty eviction = DirtyBit set
+    // (writebackClean-driven writebacks of clean lines do NOT count — W1 ④).
+    if (blk->isSet(CacheBlk::DirtyBit))
+        chaosLsuF6Observe(ChaOSLsuEvent::DirtyEviction);
+
     PacketPtr pkt = (blk->isSet(CacheBlk::DirtyBit) || writebackClean) ?
         writebackBlk(blk) : cleanEvictBlk(blk);
+    cacheFiNoteEvict(name().c_str(), pkt, blk, blkSize);
 
     invalidateBlock(blk);
 
@@ -1251,7 +1275,11 @@ Cache::handleSnoop(PacketPtr pkt, CacheBlk *blk, bool is_timing,
     // Do this last in case it deallocates block data or something
     // like that
     if (blk_valid && invalidate) {
-        invalidateBlock(blk);
+        if (!cacheFiM005SkipSnoop(name().c_str(), pkt, blk, blkSize)) {
+            invalidateBlock(blk);
+        } else {
+            DPRINTF(Cache, "CACHE-FI: skipped one reader L1D invalidate\n");
+        }
         DPRINTF(Cache, "new state is %s\n", blk->print());
     }
 
@@ -1338,6 +1366,12 @@ Cache::recvTimingSnoopReq(PacketPtr pkt)
             pkt->needsResponse();
         bool have_writable = !wb_pkt->hasSharers();
         bool invalidate = pkt->isInvalidate();
+
+        // CACHE-FI M004: observe (do not alter) a snoop that matched a
+        // still-pending writeback entry, to decide whether a legal
+        // pre-visible cancel/override is even reachable.
+        cacheFiOnWriteBufferSnoopHit(name().c_str(), pkt, wb_pkt, respond,
+                                     invalidate);
 
         if (!pkt->req->isUncacheable() && pkt->isRead() && !invalidate) {
             assert(!pkt->needsWritable());
